@@ -1,0 +1,36 @@
+name: Extract React v2.1 frontend
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Replace frontend/client with v2.1 zip contents
+        run: |
+          set -euxo pipefail
+          cd frontend/client
+          find . -mindepth 1 -maxdepth 1 ! -name 'smart-tajir-react-v2.1.zip' -exec rm -rf -- {} +
+          unzip -o smart-tajir-react-v2.1.zip
+          rm smart-tajir-react-v2.1.zip
+          ls -la
+
+      - name: Commit and push, deleting this workflow
+        run: |
+          set -euxo pipefail
+          git config user.name 'waqaszahoor2'
+          git config user.email 'waqaszahoor2@users.noreply.github.com'
+          rm -f .github/workflows/extract-v2-1.yml
+          git add -A
+          git status --short
+          git commit -m 'Replace frontend/client with React v2.1 (password manager + no dummy login + 2h timeout)'
+          git push origin main
