@@ -46,6 +46,10 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8000/api/v1/backups/drive/callback"
     )
     recovery_verifier_file: Path | None = None
+    # Server-side Groq API key for voice transcription
+    # (POST /api/v1/voice/transcribe, whisper-large-v3-turbo). Never commit
+    # a real key; set GROQ_API_KEY in .env locally or in Vercel env vars.
+    groq_api_key: str | None = None
 
     @property
     def effective_database_path(self) -> Path:
