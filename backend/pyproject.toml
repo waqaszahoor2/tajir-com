@@ -2,6 +2,7 @@
 requires = ["setuptools>=75.8.0"]
 build-backend = "setuptools.build_meta"
 
+
 [project]
 name = "smart-tajir-backend"
 version = "0.1.0"
@@ -16,16 +17,16 @@ dependencies = [
   "alembic==1.16.1",
   "argon2-cffi==23.1.0",
   "cryptography==45.0.3",
+  "httpx==0.28.1",
+  "google-auth-oauthlib==1.2.2",
+  "google-api-python-client==2.170.0",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest==8.3.5",
-  "httpx==0.28.1",
   "ruff==0.11.10",
   "pytest-cov==6.1.1",
-  "google-auth-oauthlib==1.2.2",
-  "google-api-python-client==2.170.0",
 ]
 
 [tool.setuptools.packages.find]
