@@ -34,16 +34,16 @@ def _upgrade_database(settings: Settings) -> None:
     from alembic import command
     from alembic.config import Config
     
-        settings.effective_database_path.parent.mkdir(
-            mode=0o700, parents=True, exist_ok=True
+    settings.effective_database_path.parent.mkdir(
+        mode=0o700, parents=True, exist_ok=True
     )
     root = Path(__file__).resolve().parents[1]  # backend/
     alembic_ini = root / "alembic.ini"
     migrations = root / "app" / "migrations"
     if not alembic_ini.is_file() or not migrations.is_dir():
         raise FileNotFoundError(
-                "Bundled Alembic configuration or migrations are missing"
-                )
+            "Bundled Alembic configuration or migrations are missing"
+        )
     config = Config(str(alembic_ini))
     config.set_main_option("script_location", str(migrations))
     command.upgrade(config, "head")
