@@ -156,7 +156,7 @@ function csrfCookie(): string {
 // When unset, API calls use the same origin (dev proxy / same-origin deploy).
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ""
 
-export async function apiRequest<T>(<T>(
+export async function apiRequest<T>(
   path: string,
   options: ApiRequestInit = {},
 ): Promise<T> {
