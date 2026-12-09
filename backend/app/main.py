@@ -241,6 +241,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(backups_router, prefix="/api/v1")
     from app.api.v1.settings import router as settings_router
     app.include_router(settings_router, prefix="/api/v1")
+    from app.api.v1.voice import router as voice_router
+    app.include_router(voice_router, prefix="/api/v1")
     bundle_root = getattr(sys, "_MEIPASS", None)
     project_root = Path(bundle_root) if bundle_root else Path(__file__).resolve().parents[2]
     frontend_build = next((c for c in (project_root / "frontend" / "dist", Path(__file__).resolve().parents[1] / "frontend" / "dist") if (c / "index.html").is_file()), project_root / "frontend" / "dist")  # On Vercel (root=backend) only backend/ is deployed, so the build is also copied to backend/frontend/dist by the build command.
