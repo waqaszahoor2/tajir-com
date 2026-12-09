@@ -150,7 +150,13 @@ function csrfCookie(): string {
   return decodeURIComponent(cookie.slice('smart_tajir_csrf='.length))
 }
 
-export async function apiRequest<T>(
+// Base URL for the backend API. When the frontend is deployed separately
+// from the backend, set VITE_API_BASE_URL to the backend origin
+// (e.g. https://tajir-com.vercel.app/fastapi) in the frontend's env vars.
+// When unset, API calls use the same origin (dev proxy / same-origin deploy).
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ""
+
+export async function apiRequest<T>(<T>(
   path: string,
   options: ApiRequestInit = {},
 ): Promise<T> {
@@ -161,7 +167,7 @@ export async function apiRequest<T>(
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   if (method !== 'GET' && csrf) headers.set('X-CSRF-Token', csrfCookie())
 
-  const response = await fetch(`/api/v1${path}`, {
+  const response = await fetch(`${API_BASE}/api/v1${path}`, {
     ...requestOptions,
     method,
     headers,
