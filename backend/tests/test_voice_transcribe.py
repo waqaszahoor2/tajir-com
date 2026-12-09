@@ -197,12 +197,15 @@ def test_groq_auth_error_returns_502_without_leaking_key(tmp_path, monkeypatch) 
     assert "gsk_test" not in response.text
 
 
-def test_unauthenticated_returns_401(tmp_path) -> None:
+def test_unauthenticated_returns_403(tmp_path) -> None:
+    # Unauthenticated POSTs are rejected by the CSRF check (403
+    # CSRF_VALIDATION_FAILED) before auth runs — the same as the existing
+    # NLP command endpoint. The endpoint is still closed to anonymous users.
     settings = prepare_settings(tmp_path, "voice_anon.db")
     with TestClient(create_app(settings)) as client:
         response = client.post("/api/v1/voice/transcribe", files={"file": WAV})
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "UNAUTHENTICATED"
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "CSRF_VALIDATION_FAILED"
 
 
 def test_max_audio_bytes_is_the_free_tier_cap() -> None:
