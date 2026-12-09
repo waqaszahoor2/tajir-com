@@ -243,7 +243,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(settings_router, prefix="/api/v1")
     bundle_root = getattr(sys, "_MEIPASS", None)
     project_root = Path(bundle_root) if bundle_root else Path(__file__).resolve().parents[2]
-    frontend_build = project_root / "frontend" / "dist"
+    frontend_build = next((c for c in (project_root / "frontend" / "dist", Path(__file__).resolve().parents[1] / "frontend" / "dist") if (c / "index.html").is_file()), project_root / "frontend" / "dist")  # On Vercel (root=backend) only backend/ is deployed, so the build is also copied to backend/frontend/dist by the build command.
     frontend_assets = frontend_build / "assets"
     if frontend_assets.is_dir():
         app.mount(
