@@ -29,6 +29,27 @@ from app.db.database import Database
 from app.db.dependencies import configure_database
 
 
+def _upgrade_database(settings: Settings) -> None:
+    """Run Alembic migrations to head so a fresh database has all tables."""
+    from alembic import command
+    from alembic.config import Config
+    
+        settings.effective_database_path.parent.mkdir(
+            mode=0o700, parents=True, exist_ok=True
+    )
+    root = Path(__file__).resolve().parents[1]  # backend/
+    alembic_ini = root / "alembic.ini"
+    migrations = root / "app" / "migrations"
+    if not alembic_ini.is_file() or not migrations.is_dir():
+        raise FileNotFoundError(
+                "Bundled Alembic configuration or migrations are missing"
+                )
+    config = Config(str(alembic_ini))
+    config.set_main_option("script_location", str(migrations))
+    command.upgrade(config, "head")
+
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     configure_logging(settings)
@@ -42,6 +63,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         import logging
 
         database.initialize()
+                # Create/upgrade tables on startup so a fresh database (e.g. a
+                # new /tmp database on Vercel) has the schema. This mirrors
+                # desktop_server.upgrade_database().
+                _upgrade_database(settings)
         configure_database(database)
         logging.getLogger(__name__).info("%s startup complete", settings.app_name)
         scheduled_task = None
