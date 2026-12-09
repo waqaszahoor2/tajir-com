@@ -258,7 +258,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not index_file.is_file():
             raise HTTPException(
                 status_code=503,
-                detail="Frontend build is missing. Run npm run build in frontend/client.",
+                detail=f"Frontend build is missing. Run npm run build in frontend/client. (debug file={__file__} build={frontend_build} cwd={Path.cwd()} backend_ls={[p.name for p in Path(__file__).resolve().parents[1].iterdir()]} backend_frontend={(Path(__file__).resolve().parents[1] / 'frontend' / 'dist' / 'index.html').is_file()} root_frontend={(Path(__file__).resolve().parents[2] / 'frontend' / 'dist' / 'index.html').is_file()})",
             )
         return FileResponse(index_file)
 
