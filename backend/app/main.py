@@ -49,7 +49,6 @@ def _upgrade_database(settings: Settings) -> None:
     command.upgrade(config, "head")
 
 
-
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     configure_logging(settings)
