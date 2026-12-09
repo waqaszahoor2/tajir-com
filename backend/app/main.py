@@ -198,8 +198,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(expenses_router, prefix="/api/v1")
     from app.api.v1.reports import router as reports_router
     app.include_router(reports_router, prefix="/api/v1")
-    from app.api.v1.nlp import router as nlp_router
-    app.include_router(nlp_router, prefix="/api/v1")
+        try:
+            from app.api.v1.nlp import router as nlp_router
+
+                    app.include_router(nlp_router, prefix="/api/v1")
+except ImportError:
+        # nlp_engine lives at the repo root and is not deployed when the
+        # backend runs standalone (e.g. Vercel with root=backend), so the
+        # NLP endpoints are unavailable there. The rest of the API must
+        # still start.
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "NLP router unavailable (nlp_engine not importable); "
+            "skipping /api/v1/nlp endpoints"
+        )
     from app.api.v1.backups import router as backups_router
     app.include_router(backups_router, prefix="/api/v1")
     from app.api.v1.settings import router as settings_router
