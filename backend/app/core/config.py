@@ -54,6 +54,15 @@ class Settings(BaseSettings):
         if self.database_path is not None:
             return self.database_path.expanduser().resolve()
 
+        # On Vercel serverless the home directory is read-only, so the
+        # SQLite file must live in the writable temp directory (/tmp).
+        # Data there is ephemeral (lost when the function cold-starts);
+        # for a persistent database, set DATABASE_PATH instead.
+        if os.environ.get("VERCEL"):
+            return (
+                Path(tempfile.gettempdir()) / "SMART_TAJIR" / "smart_tajir.db"
+            ).resolve()
+
         local_app_data = os.environ.get("LOCALAPPDATA")
         base = (
             Path(local_app_data).expanduser()
