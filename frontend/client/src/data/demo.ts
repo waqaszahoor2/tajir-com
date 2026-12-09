@@ -318,4 +318,10 @@ export const DEMO_ASSISTANT_SUGGESTIONS = [
   'Low stock',
   'Unpaid invoices',
   'Revenue vs profit',
+  // Roman Urdu + Urdu-script examples, so users can discover that the
+  // assistant understands all three languages (voice.ts reply()).
+  'Aaj ki sale batao',
+  'Kam stock dikhao',
+  'آج کی سیل بتاؤ',
+  'کم اسٹاک دکھاؤ',
 ];
