@@ -6,8 +6,8 @@
 //    (analytics/contacts/assistant + AI tag), nav-bottom (settings + help),
 //    inventory low-stock badge. Collapse toggles .compact on desktop and
 //    the off-canvas nav on mobile (<=900px).
-//  - Topbar: collapse, Find (Ctrl K), "All screens" picker, bell with unread
-//    dot, profile. Popovers: profile / store / notifications.
+//  - Topbar: collapse, Find (Ctrl K), bell with unread dot, profile.
+//    Popovers: profile / store / notifications.
 //  - Floating voice orb (#voice): fixed bottom-centre, 61px conic gradient,
 //    lit only on the dashboard. Click: on assistant it fires a 'tajir:listen'
 //    window event (AssistantPage starts listening); elsewhere it navigates
@@ -223,16 +223,6 @@ export function MainLayout({ children }: { children: ReactNode }) {
             <kbd>Ctrl K</kbd>
           </button>
           <div className="grow" />
-          <button
-            type="button"
-            className="screen-picker"
-            aria-label="All screens"
-            title="All screens"
-            onClick={() => setScreensOpen(true)}
-          >
-            <Icon name="LayoutGrid" size={17} />
-            <span>All screens</span>
-          </button>
           <button
             type="button"
             className="bell icon-btn"
