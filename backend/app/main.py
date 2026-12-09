@@ -62,10 +62,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         import logging
 
         database.initialize()
-                # Create/upgrade tables on startup so a fresh database (e.g. a
-                # new /tmp database on Vercel) has the schema. This mirrors
-                # desktop_server.upgrade_database().
-                _upgrade_database(settings)
+        # Create/upgrade tables on startup so a fresh database (e.g. a
+        # new /tmp database on Vercel) has the schema. This mirrors
+        # desktop_server.upgrade_database().
+        _upgrade_database(settings)
         configure_database(database)
         logging.getLogger(__name__).info("%s startup complete", settings.app_name)
         scheduled_task = None
@@ -222,11 +222,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(expenses_router, prefix="/api/v1")
     from app.api.v1.reports import router as reports_router
     app.include_router(reports_router, prefix="/api/v1")
-        try:
-            from app.api.v1.nlp import router as nlp_router
+    try:
+        from app.api.v1.nlp import router as nlp_router
 
-                    app.include_router(nlp_router, prefix="/api/v1")
-except ImportError:
+        app.include_router(nlp_router, prefix="/api/v1")
+    except ImportError:
         # nlp_engine lives at the repo root and is not deployed when the
         # backend runs standalone (e.g. Vercel with root=backend), so the
         # NLP endpoints are unavailable there. The rest of the API must
