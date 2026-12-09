@@ -152,7 +152,7 @@ function csrfCookie(): string {
 
 // Base URL for the backend API. When the frontend is deployed separately
 // from the backend, set VITE_API_BASE_URL to the backend origin
-// (e.g. https://tajir-com.vercel.app/fastapi) in the frontend's env vars.
+// (e.g. https://tajir-com.vercel.app) in the frontend's env vars.
 // When unset, API calls use the same origin (dev proxy / same-origin deploy).
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ""
 
