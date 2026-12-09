@@ -1,0 +1,11 @@
+/* Design tokens — extracted verbatim from FYP-polished-v18.html (:root).
+   Source of truth: /home/hatch/workspace/your_files/smart-tajir-polished/FYP-polished-v18.html
+   NOTE: v18 uses the Forest Green v2 / slate palette below, NOT the master-prompt
+   palette (#174C35 / #368653 / #F5F7F0). Values are preserved exactly as in v18;
+   do not "correct" them to the master palette without a design decision. */
+:root{
+--petrol:#0F172A;--teal:#059669;--teal-dark:#047857;--mint:#ECFDF5;--mint2:#ECFDF5;
+--ink:#0F172A;--secondary:#475569;--muted:#64748B;--border:#E2E8F0;--border2:#E2E8F0;
+--amber:#92400E;--amber-bg:#FFFBEB;--red:#DC2626;--red-bg:#FEF2F2;--canvas:#F1F5F9;--page:#F8FAFC;
+--radius:10px;--radius-card:12px;
+}
