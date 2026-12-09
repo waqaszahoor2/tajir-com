@@ -1,530 +1,517 @@
+// MainLayout — the app shell ported from the HTML's sidebar(), topbar(),
+// voiceOrb() and popover() (tajir-app).
+//
+//  - Sidebar: brand (base64 brandMark), store picker, Workspace nav
+//    (dashboard/pos/sales/inventory/products/purchases), Management nav
+//    (analytics/contacts/assistant + AI tag), nav-bottom (settings + help),
+//    inventory low-stock badge. Collapse toggles .compact on desktop and
+//    the off-canvas nav on mobile (<=900px).
+//  - Topbar: collapse, Find (Ctrl K), "All screens" picker, bell with unread
+//    dot, profile. Popovers: profile / store / notifications.
+//  - Floating voice orb (#voice): fixed bottom-centre, 61px conic gradient,
+//    lit only on the dashboard. Click: on assistant it fires a 'tajir:listen'
+//    window event (AssistantPage starts listening); elsewhere it navigates
+//    to the assistant.
+//  - Search modal (Ctrl K / Find): pages + <=5 products + <=5 sales +
+//    <=5 contacts, Enter activates the first result.
+//  - The welcome/landing page does NOT use this layout (no sidebar/topbar).
+
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Bell, ClipboardCheck, LogOut, Menu, Search, ShieldCheck, Store, X, XCircle } from 'lucide-react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useShop } from '../hooks/useShop';
 import { useToast } from '../hooks/useToast';
-import { useVoice } from '../hooks/useVoice';
-import { clearVoiceKey, setVoiceKey, validateVoiceKey } from '../services/voice';
-import { DEMO_STORE } from '../data/demo';
+import { DEMO_DEFAULT_ACTIVITIES } from '../data/demo';
+import { Icon } from '../components/Icon';
+import { Avatar } from '../components/DataTable';
+import { Modal } from '../components/Modal';
+import type { ReactNode } from 'react';
 
-/**
- * App shell — ported from FYP-polished-v18.html (`.wrap > .shell > aside.side
- * + div.main > header.ws-head`, plus the fixed mic unit).
- *
- * - Sidebar: hidden by default on desktop (`.shell.sb-hidden`, v18 behaviour);
- *   the hamburger toggles it, and on mobile it slides in as an off-canvas
- *   drawer (`.drawer-open` + `.drawer-backdrop`), exactly as in v18.
- * - Header: hamburger, back arrow (shown when there is history), store
- *   button, global search, notifications bell, sign out.
- * - Mic: ONE fixed bottom-centre button (70px, forest green, `.nd-mic-unit`),
- *   outside every page, no text label, with halo + 3 listening rings.
- *   It is rendered only inside this layout, so it is hidden behind the
- *   login overlay (the /login route does not use this layout) until signed in.
- * - Voice bar: quick command chips + the assistant's status/reply line.
- * - Toasts: rendered from useToast with the v18 `.store-toast` style.
- */
+// Brand mark: inline base64 SVG logo from the HTML's `brandMark`
+// (tajir-assets). Two interlocking shapes, gradients #1184ff->#14e0fa->#6affed
+// and #13b6ff->#5275ff->#a377ff.
+const BRAND_MARK = 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgNDIgNDIiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImEiIHgxPSI1IiB5MT0iMjkiIHgyPSIzMSIgeTI9IjMiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjMTE4NGZmIi8+PHN0b3Agb2Zmc2V0PSIuNTYiIHN0b3AtY29sb3I9IiMxNGUwZmEiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM2YWZmZWQiLz48L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9ImIiIHgxPSIzNSIgeTE9IjE0IiB4Mj0iMTEiIHkyPSI0MCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPjxzdG9wIHN0b3AtY29sb3I9IiMxM2I2ZmYiLz48c3RvcCBvZmZzZXQ9Ii41NSIgc3RvcC1jb2xvcj0iIzUyNzVmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2EzNzdmZiIvPjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPHBhdGggZD0iTTM2LjggMi40SDE3LjNhNyA3IDAgMCAwLTUuNiAyLjhMMi44IDE3LjRjLTIuNiAzLjUtLjIgOC41IDQuMyA4LjVoOS42bDYuMy04LjVIMTIuOWw0LjgtNi41aDEyLjh6IiBmaWxsPSJ1cmwoI2EpIi8+CjxwYXRoIGQ9Ik01LjIgMzkuNmgxOS41YTcgNyAwIDAgMCA1LjYtMi44bDguOS0xMi4yYzIuNi0zLjUuMi04LjUtNC4zLTguNWgtOS42TDE5IDI0LjZoMTAuMWwtNC44IDYuNUgxMS41eiIgZmlsbD0idXJsKCNiKSIvPgo8L3N2Zz4K';
 
-const NAV: { to: string; label: string; dividerBefore?: boolean }[] = [
-  { to: '/dashboard', label: 'Dashboard' },
-  { to: '/products', label: 'Products', dividerBefore: true },
-  { to: '/categories', label: 'Categories' },
-  { to: '/inventory', label: 'Inventory' },
-  { to: '/purchases', label: 'Purchases' },
-  { to: '/sales', label: 'Sales', dividerBefore: true },
-  { to: '/pos', label: 'Point of Sale' },
-  { to: '/customers', label: 'Customers' },
-  { to: '/expenses', label: 'Expenses', dividerBefore: true },
-  { to: '/reports', label: 'Reports' },
-  { to: '/backup', label: 'Backup & Restore', dividerBefore: true },
-  { to: '/settings', label: 'Settings' },
-];
-
-/**
- * Notifications (v18 `#notifPanel`, 5 static demo items). Tapping an item
- * navigates to its screen and closes the panel. v18 also applied an
- * inventory filter (`data-invfilter="out"|"low"`); the React Inventory
- * page has no filter-from-navigation support, so items land on Inventory
- * unfiltered — the destination screen is the same.
- */
-const NOTIFICATIONS: {
-  icon: 'red' | 'gold' | 'mint' | 'sage';
-  title: string;
-  sub: string;
-  time: string;
+interface NavItem {
+  id: string;
+  label: string;
+  icon: string;
   to: string;
-}[] = [
-  {
-    icon: 'red',
-    title: 'Eggs (dozen) is out of stock',
-    sub: '0 dozen on hand · Minimum 4 dozen',
-    time: 'Today',
-    to: '/inventory',
-  },
-  {
-    icon: 'gold',
-    title: 'Surf Excel 1 kg is low on stock',
-    sub: '6 packs on hand · Minimum 10 packs',
-    time: 'Today',
-    to: '/inventory',
-  },
-  {
-    icon: 'gold',
-    title: 'Sella Rice 1 kg is low on stock',
-    sub: '9 packets on hand · Minimum 12 packets',
-    time: 'Today',
-    to: '/inventory',
-  },
-  {
-    icon: 'mint',
-    title: '3 orders awaiting receipt',
-    sub: 'Approved orders not yet received · Latest PO-1048',
-    time: 'Today',
-    to: '/purchases',
-  },
-  {
-    icon: 'sage',
-    title: 'Backup verified',
-    sub: 'Local backup checked and verified',
-    time: '11:15',
-    to: '/backup',
-  },
+}
+
+const WORKSPACE_NAV: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: 'LayoutDashboard', to: '/dashboard' },
+  { id: 'pos', label: 'Point of Sale', icon: 'ShoppingCart', to: '/pos' },
+  { id: 'sales', label: 'Sales', icon: 'ReceiptText', to: '/sales' },
+  { id: 'inventory', label: 'Inventory', icon: 'Package', to: '/inventory' },
+  { id: 'products', label: 'Products', icon: 'Tags', to: '/products' },
+  { id: 'purchases', label: 'Purchases', icon: 'ShoppingBag', to: '/purchases' },
 ];
 
-const TITLES: Record<string, string> = {
-  ...Object.fromEntries(NAV.map((n) => [n.to, n.label])),
-  // Employees & roles has no sidebar button in v18 (reached from Settings),
-  // but it still needs a header title.
-  '/employees': 'Employees & roles',
-};
+const MANAGEMENT_NAV: NavItem[] = [
+  { id: 'analytics', label: 'Analytics', icon: 'ChartNoAxesCombined', to: '/analytics' },
+  { id: 'contacts', label: 'Contacts', icon: 'UsersRound', to: '/contacts' },
+  { id: 'assistant', label: 'AI Assistant', icon: 'Sparkles', to: '/assistant' },
+];
 
-export default function MainLayout() {
-  const { user, logout, demoMode } = useAuth();
-  const { toasts, showToast } = useToast();
-  const navigate = useNavigate();
+const SCREEN_TILES: { id: string; label: string; icon: string; to: string }[] = [
+  { id: 'welcome', label: 'Landing page', icon: 'House', to: '/welcome' },
+  { id: 'dashboard', label: 'Dashboard', icon: 'LayoutDashboard', to: '/dashboard' },
+  { id: 'pos', label: 'Point of Sale', icon: 'ShoppingCart', to: '/pos' },
+  { id: 'sales', label: 'Sales history', icon: 'ReceiptText', to: '/sales' },
+  { id: 'inventory', label: 'Inventory', icon: 'Package', to: '/inventory' },
+  { id: 'products', label: 'Products', icon: 'Tags', to: '/products' },
+  { id: 'purchases', label: 'Purchases', icon: 'ShoppingBag', to: '/purchases' },
+  { id: 'analytics', label: 'Analytics', icon: 'ChartNoAxesCombined', to: '/analytics' },
+  { id: 'contacts', label: 'Contacts', icon: 'UsersRound', to: '/contacts' },
+  { id: 'assistant', label: 'AI Assistant', icon: 'Sparkles', to: '/assistant' },
+  { id: 'settings', label: 'Settings', icon: 'Settings2', to: '/settings' },
+];
+
+type PopoverKind = 'profile' | 'store' | 'notifications' | null;
+
+export function MainLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { user, demoMode, logout, openAuthModal } = useAuth();
+  const shop = useShop();
+  const { notify } = useToast();
+  const [compact, setCompact] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [popover, setPopover] = useState<PopoverKind>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [screensOpen, setScreensOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [keyModalOpen, setKeyModalOpen] = useState(false);
-  const [keyInput, setKeyInput] = useState('');
-  const [keyError, setKeyError] = useState('');
-  const [search, setSearch] = useState('');
-  const [notifOpen, setNotifOpen] = useState(false);
-  const notifRef = useRef<HTMLDivElement>(null);
+  const isDashboard = location.pathname === '/dashboard';
+  const lowCount = shop.lowStock().length;
+  const currentPage = location.pathname.replace('/', '') || 'dashboard';
 
-  // Close the notifications panel on any outside click (v18 behaviour).
+  const toggleCollapse = useCallback(() => {
+    if (window.innerWidth <= 900) setNavOpen((v) => !v);
+    else setCompact((v) => !v);
+  }, []);
+
+  // Ctrl/Cmd+K opens search; Escape closes popovers/nav.
   useEffect(() => {
-    if (!notifOpen) return;
-    function onDown(e: MouseEvent) {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      } else if (e.key === 'Escape') {
+        setPopover(null);
+        setNavOpen(false);
       }
-    }
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [notifOpen]);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
 
-  const handleVoiceCommand = useCallback(
-    (_reply: string, navigateTo?: string, flashLowStock?: boolean) => {
-      if (navigateTo) navigate(navigateTo);
-      if (flashLowStock) {
-        // Same flash as v18: find the dashboard low-stock card and pulse it.
-        setTimeout(() => {
-          const card = document.getElementById('ndLowStockCard');
-          if (!card) return;
-          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          card.classList.remove('nd-flash-card');
-          void card.offsetWidth;
-          card.classList.add('nd-flash-card');
-          setTimeout(() => card.classList.remove('nd-flash-card'), 1900);
-        }, 300);
-      }
-    },
-    [navigate],
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+
+  // Close popovers on route change (HTML route() does the same).
+  useEffect(() => {
+    setPopover(null);
+    setNavOpen(false);
+  }, [location.pathname]);
+
+  const handleLogout = useCallback(async () => {
+    await logout();
+    navigate('/welcome');
+    notify('Signed out of demo');
+  }, [logout, navigate, notify]);
+
+  const markAllRead = useCallback(() => {
+    shop.setShop({ read: true });
+    notify('Notifications marked as read');
+  }, [shop, notify]);
+
+  const handleOrb = useCallback(() => {
+    if (location.pathname === '/assistant') {
+      window.dispatchEvent(new CustomEvent('tajir:listen'));
+    } else {
+      navigate('/assistant');
+    }
+  }, [location.pathname, navigate]);
+
+  const q = searchQuery.trim().toLowerCase();
+  const pageResults = SCREEN_TILES.filter((t) => t.label.toLowerCase().includes(q));
+  const productResults = q
+    ? shop.products.filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)).slice(0, 5)
+    : [];
+  const saleResults = q
+    ? shop.sales
+        .filter((s) => `#inv-${s.id}`.includes(q) || (shop.contactById(s.customer)?.name ?? 'walk-in customer').toLowerCase().includes(q))
+        .slice(0, 5)
+    : [];
+  const contactResults = q
+    ? shop.contacts
+        .filter((c) => `${c.name} ${c.phone} ${c.email}`.toLowerCase().includes(q))
+        .slice(0, 5)
+    : [];
+
+  const navItem = (item: NavItem) => (
+    <NavLink
+      key={item.id}
+      to={item.to}
+      className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+      aria-current={location.pathname === item.to ? 'page' : undefined}
+      title={item.label}
+    >
+      <Icon name={item.icon} size={20} />
+      <span>{item.label}</span>
+      {item.id === 'inventory' && lowCount > 0 ? <small>{lowCount}</small> : null}
+      {item.id === 'assistant' ? <i className="ai-tag">AI</i> : null}
+    </NavLink>
   );
 
-  const voice = useVoice({
-    onCommand: handleVoiceCommand,
-    onNeedKey: () => setKeyModalOpen(true),
-  });
-
-  const listening = voice.state === 'Listening';
-  const title = TITLES[location.pathname] ?? 'SMART TAJIR';
-
-  function closeDrawer() {
-    setDrawerOpen(false);
-  }
-
-  function handleSearchSubmit(e: FormEvent) {
-    e.preventDefault();
-    const q = search.trim();
-    if (!q) return;
-    // Screen workers own the Products search box; the header search routes
-    // there, as v18's global search did (it switched to Products and filled
-    // #prodSearch). Passing the query via location state.
-    navigate('/products', { state: { query: q } });
-    closeDrawer();
-  }
-
-  function handleKeySave(e: FormEvent) {
-    e.preventDefault();
-    const err = validateVoiceKey(keyInput);
-    if (err) {
-      setKeyError(err);
-      return;
-    }
-    setVoiceKey(keyInput);
-    setKeyError('');
-    setKeyInput('');
-    setKeyModalOpen(false);
-    showToast('Voice key saved. Tap the mic and speak.');
-  }
-
-  function handleKeyRemove() {
-    clearVoiceKey();
-    setKeyModalOpen(false);
-    showToast('Voice key removed.');
-  }
-
-  async function handleLogout() {
-    await logout();
-    navigate('/login', { replace: true });
-  }
-
-  function runQuickCommand(cmd: 'sales' | 'lowstock' | 'oil') {
-    // v18: the chips call ndHandleVoiceCommand directly — no mic, no Groq
-    // key — and the reply shows in #ndCmdResp. runTextCommand does exactly
-    // that (answer + status line + navigate/flash via handleVoiceCommand).
-    if (cmd === 'lowstock') {
-      // The low-stock card lives on the dashboard; navigate there first so
-      // the flash in handleVoiceCommand finds it (300 ms delay, as before).
-      navigate('/dashboard');
-      voice.runTextCommand('find low stock');
-      return;
-    }
-    if (cmd === 'sales') {
-      voice.runTextCommand("show today's sales");
-      return;
-    }
-    // 'oil' — v18 answers in place; it does not navigate anywhere.
-    voice.runTextCommand('why is cooking oil running out?');
-  }
-
-  const shellClass = `shell${drawerOpen ? ' drawer-open' : ' sb-hidden'}`;
+  const activities = [...shop.events, ...DEMO_DEFAULT_ACTIVITIES];
 
   return (
-    <div className="wrap">
-      <div className={shellClass} id="shell">
-        <aside className="side" id="appSidebar" aria-label="Sidebar">
-          <div className="brand nd-brand">
-            <span className="nd-logo" aria-hidden="true">
-              <svg width="34" height="34" viewBox="0 0 100 100" fill="none" aria-hidden="true">
-                <rect x="3" y="20" width="21" height="8.5" rx="4.25" fill="#D9A62E" />
-                <path d="M20 22h10l10 14h-9z" fill="#D9A62E" />
-                <path
-                  fill="#D9A62E"
-                  fillRule="evenodd"
-                  d="M31 34.5h59.5a6.5 6.5 0 0 1 6.4 7.8l-6.6 28.2A7.5 7.5 0 0 1 83 77H40.5a7.5 7.5 0 0 1-7.3-6.5L25.6 42.3a6.5 6.5 0 0 1 5.4-7.8zM37.5 44h9.2l1.7 23.5h-8.2zM55.5 44h10l-.8 23.5h-9.2zM72.5 44h9.2L80 67.5h-8.2z"
-                />
-                <path d="M45 77h10l-1.8 11h-6.4zM69 77h10l-1.8 11h-6.4z" fill="#D9A62E" />
-                <circle cx="50" cy="93" r="6.5" fill="#D9A62E" />
-                <circle cx="74" cy="93" r="6.5" fill="#D9A62E" />
-                <path d="M67 36C64.5 22.5 71.5 12 87 6.5 88.5 20.5 81.5 31.5 67 36z" fill="#4E9B6A" />
-              </svg>
-            </span>
-            <span className="nd-wordmark" aria-label="SMART TAJIR">
-              <span>SMART</span>
-              <span>TAJIR</span>
-            </span>
-            <button
-              type="button"
-              className="drawer-close"
-              aria-label="Close menu"
-              onClick={closeDrawer}
-            >
-              <X width={20} height={20} />
-            </button>
-          </div>
-          <nav id="sideNav" aria-label="Main navigation">
-            {NAV.map((item) => (
-              <span key={item.to}>
-                {item.dividerBefore && <div className="nav-div" aria-hidden="true" />}
-                <NavLink
-                  to={item.to}
-                  className={({ isActive }) => `nav-btn${isActive ? ' active' : ''}`}
-                  onClick={closeDrawer}
-                >
-                  {item.label}
-                </NavLink>
-              </span>
-            ))}
-          </nav>
-          <div className="nd-privacy">
-            <svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M12 2 4 5v6c0 5 3.4 8.7 8 11 4.6-2.3 8-6 8-11V5z" fill="#22C55E" stroke="#84CC16" strokeWidth="1.4" />
-              <rect x="8.6" y="10.6" width="6.8" height="5.6" rx="1.2" fill="#fff" />
-              <path d="M9.8 10.6V8.8a2.2 2.2 0 0 1 4.4 0v1.8" fill="none" stroke="#fff" strokeWidth="1.5" />
-              <circle cx="12" cy="13.4" r="1.1" fill="#14532D" />
-            </svg>
-            <p className="nd-priv-l">Your Data</p>
-            <p className="nd-priv-l">Your Privacy</p>
-            <p className="nd-priv-gold">Powered by Offline AI</p>
-          </div>
-          <div className="side-foot">
-            <button type="button" className="nav-btn" onClick={handleLogout}>
-              <LogOut width={16} height={16} aria-hidden="true" /> Sign out
-              {user ? ` (${user.username})` : ''}
-            </button>
-          </div>
-        </aside>
-
-        <div
-          className={`drawer-backdrop${drawerOpen ? ' show' : ''}`}
-          id="drawerBackdrop"
-          aria-hidden="true"
-          onClick={closeDrawer}
-        />
-
-        <div className="main">
-          <header className="ws-head">
-            <button
-              type="button"
-              className="hamburger"
-              aria-label="Toggle sidebar"
-              aria-expanded={drawerOpen}
-              aria-controls="appSidebar"
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              <Menu width={22} height={22} />
-            </button>
-            <button
-              type="button"
-              className={`hd-back${window.history.length > 1 ? ' show' : ''}`}
-              aria-label="Go back"
-              onClick={() => navigate(-1)}
-            >
-              <ArrowLeft width={18} height={18} />
-            </button>
-            <h2 id="hdrTitle" className="nd-sr">
-              {title}
-            </h2>
-            <button
-              type="button"
-              className="nd-store"
-              aria-label={`Store selector — ${DEMO_STORE.name}`}
-              onClick={() => navigate('/settings')}
-            >
-              <Store width={18} height={18} />
-              <span className="nd-sname">{DEMO_STORE.name}</span>
-            </button>
-            {demoMode && (
-              <span className="tag amber" title="The backend is unreachable — showing demo data">
-                Demo mode
-              </span>
-            )}
-            <form className="nd-search-wrap" onSubmit={handleSearchSubmit}>
-              <label className="nd-search">
-                <Search width={16} height={16} />
-                <input
-                  type="search"
-                  id="ndGlobalSearch"
-                  placeholder="Search products, transactions..."
-                  aria-label="Search products, transactions"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </label>
-            </form>
-            <div className="hdr-actions">
-              <div className="bell-wrap" ref={notifRef}>
-                <button
-                  type="button"
-                  className="bell-btn"
-                  id="bellBtn"
-                  aria-label="Notifications, 3 unread"
-                  aria-haspopup="true"
-                  aria-expanded={notifOpen}
-                  aria-controls="notifPanel"
-                  onClick={() => setNotifOpen((v) => !v)}
-                >
-                  <Bell width={20} height={20} />
-                  <span className="nd-badge" id="bellDot" aria-hidden="true">
-                    3
-                  </span>
-                </button>
-                <div
-                  className={`notif-panel${notifOpen ? ' open' : ''}`}
-                  id="notifPanel"
-                  role="menu"
-                  aria-label="Notifications"
-                >
-                  <div className="notif-head">
-                    <b>Notifications</b>
-                    <span className="notif-count">3 unread</span>
-                  </div>
-                  {NOTIFICATIONS.map((n) => (
-                    <button
-                      key={n.title}
-                      type="button"
-                      className="notif-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setNotifOpen(false);
-                        navigate(n.to);
-                      }}
-                    >
-                      <span className={`notif-ic ${n.icon}`}>
-                        {n.icon === 'red' ? (
-                          <XCircle width={18} height={18} />
-                        ) : n.icon === 'gold' ? (
-                          <AlertTriangle width={18} height={18} />
-                        ) : n.icon === 'mint' ? (
-                          <ClipboardCheck width={18} height={18} />
-                        ) : (
-                          <ShieldCheck width={18} height={18} />
-                        )}
-                      </span>
-                      <span className="notif-txt">
-                        <b>{n.title}</b>
-                        <span>{n.sub}</span>
-                      </span>
-                      <span className="notif-time">{n.time}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="btn btn-quiet btn-sm"
-                onClick={() => setKeyModalOpen(true)}
-              >
-                Voice key
-              </button>
-            </div>
-          </header>
-
-          <Outlet />
-
-          {/* Voice bar — quick commands + assistant reply (v18 #ndVoiceBar). */}
-          <div className="nd-voice" id="ndVoiceBar">
-            <div className="nd-voice-txt">
-              <b>Talk to SMART TAJIR</b>
-              <span id="ndCmdResp" hidden={!voice.status}>
-                {voice.status || 'Tap the mic and speak, or try a quick command.'}
-              </span>
-            </div>
-            <div className="nd-chips" role="group" aria-label="Quick voice commands">
-              <button type="button" className="nd-chip" onClick={() => runQuickCommand('sales')}>
-                Show today&rsquo;s sales
-              </button>
-              <button type="button" className="nd-chip" onClick={() => runQuickCommand('lowstock')}>
-                Find low stock
-              </button>
-              <button type="button" className="nd-chip" onClick={() => runQuickCommand('oil')}>
-                Cooking oil this week
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ONE fixed mic button, bottom-centre, on every page (v18 .nd-mic-unit, v9+v17). */}
-      <div className={`nd-mic-unit${listening ? ' listening' : ''}`} id="ndMicUnit">
-        <div className="nd-mic-dock">
-          <div className="nd-mic-halo" aria-hidden="true" />
-          <span className="nd-mic-rings" aria-hidden="true">
-            <i />
-            <i />
-            <i />
+    <div className={`layout${compact ? ' compact' : ''}${navOpen ? ' nav-open' : ''}`}>
+      {navOpen ? <div className="shade" onClick={() => setNavOpen(false)} aria-hidden="true" /> : null}
+      <aside className="sidebar">
+        <Link className="brand" to="/welcome" title="SMART TAJIR home">
+          <img src={BRAND_MARK} width={37} height={37} alt="" />
+          <span>
+            SMART <b>TAJIR</b>
           </span>
-          <button
-            type="button"
-            className="nd-mic"
-            id="ndMicBtn"
-            aria-pressed={listening}
-            aria-label="Talk to SMART TAJIR — tap to speak"
-            onClick={voice.toggleRecording}
+        </Link>
+        <button type="button" className="storepick" onClick={() => setPopover(popover === 'store' ? null : 'store')}>
+          <span className="chip cyan">
+            <Icon name="Store" size={19} />
+          </span>
+          <b>{shop.store.name}</b>
+          <small>{shop.store.branch}</small>
+          <Icon name="ChevronsUpDown" size={16} />
+        </button>
+        <nav>
+          <div className="nav-title">Workspace</div>
+          {WORKSPACE_NAV.map(navItem)}
+          <div className="nav-title">Management</div>
+          {MANAGEMENT_NAV.map(navItem)}
+        </nav>
+        <div className="nav-bottom">
+          <NavLink
+            to="/settings"
+            className={({ isActive }) => `nav-item${isActive ? ' active' : ''}`}
+            title="Settings"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-              <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-              <path d="M12 18v4" />
-            </svg>
+            <Icon name="Settings2" size={20} />
+            <span>Settings</span>
+          </NavLink>
+          <button type="button" className="nav-item" title="Help center" onClick={() => setHelpOpen(true)}>
+            <Icon name="CircleHelp" size={20} />
+            <span>Help center</span>
           </button>
         </div>
+      </aside>
+
+      <div className="work">
+        <header className="topbar">
+          <button type="button" className="icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar" onClick={toggleCollapse}>
+            <Icon name="PanelLeft" size={21} />
+          </button>
+          <span className="rule" />
+          <button type="button" className="find" onClick={() => setSearchOpen(true)}>
+            <Icon name="Search" size={18} />
+            <span>Search store...</span>
+            <kbd>Ctrl K</kbd>
+          </button>
+          <div className="grow" />
+          <button
+            type="button"
+            className="screen-picker"
+            aria-label="All screens"
+            title="All screens"
+            onClick={() => setScreensOpen(true)}
+          >
+            <Icon name="LayoutGrid" size={17} />
+            <span>All screens</span>
+          </button>
+          <button
+            type="button"
+            className="bell icon-btn"
+            aria-label="Notifications"
+            onClick={() => setPopover(popover === 'notifications' ? null : 'notifications')}
+          >
+            <Icon name="Bell" size={21} />
+            {!shop.read ? <i /> : null}
+          </button>
+          <span className="rule" />
+          <button
+            type="button"
+            className="profile"
+            onClick={() => setPopover(popover === 'profile' ? null : 'profile')}
+          >
+            <Avatar name={shop.store.owner} color="violet" />
+            <b>{shop.store.owner}</b>
+            <small>{user && 'roles' in user ? user.roles[0] ?? 'Owner' : 'Owner'}</small>
+            <Icon name="ChevronDown" size={16} />
+          </button>
+          {demoMode ? <span className="pill gold">DEMO</span> : null}
+        </header>
+
+        <main className={`main ${currentPage}`}>{children}</main>
       </div>
 
-      {/* Toasts (v18 .store-toast). */}
-      {toasts.map((t) => (
-        <div key={t.id} className="store-toast show" role="status" aria-live="polite">
-          {t.message}
-        </div>
-      ))}
-
-      {/* Voice API key modal (v18 #ndKeyModal). Key stored only in localStorage. */}
-      {keyModalOpen && (
-        <div
-          className="modal-back show"
-          id="ndKeyModal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="ndKeyTitle"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setKeyModalOpen(false);
-          }}
-        >
-          <div className="modal-card" style={{ maxWidth: 440 }}>
-            <h4 id="ndKeyTitle">Voice API key</h4>
-            <p className="hint" style={{ marginTop: 6 }}>
-              Paste your Groq API key to use the voice assistant. The key is stored only in
-              this browser on your device — it is never written into the code.
-            </p>
-            <form onSubmit={handleKeySave}>
-              <div className="field" style={{ marginTop: 14 }}>
-                <label htmlFor="ndKeyInput">Groq API key</label>
-                <input
-                  type="password"
-                  id="ndKeyInput"
-                  placeholder="gsk_..."
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={keyInput}
-                  onChange={(e) => {
-                    setKeyInput(e.target.value);
-                    setKeyError('');
-                  }}
-                />
-                {keyError && (
-                  <p className="ferr show" id="ndKeyErr">
-                    {keyError}
-                  </p>
-                )}
+      {/* Popovers */}
+      {popover ? (
+        <div className="popover" style={{ top: 64, right: 20, position: 'fixed', zIndex: 70 }}>
+          {popover === 'profile' ? (
+            <>
+              <div className="pop-title">{shop.store.email}</div>
+              <button type="button" className="menu-item" onClick={() => navigate('/settings')}>
+                <Icon name="UserRound" size={17} /> My profile
+              </button>
+              <button type="button" className="menu-item" onClick={() => navigate('/welcome')}>
+                <Icon name="House" size={17} /> Landing page
+              </button>
+              <button
+                type="button"
+                className="menu-item"
+                onClick={() => {
+                  setScreensOpen(true);
+                }}
+              >
+                <Icon name="LayoutGrid" size={17} /> All screens
+              </button>
+              <button type="button" className="menu-item" onClick={handleLogout}>
+                <Icon name="LogOut" size={17} /> Sign out
+              </button>
+            </>
+          ) : popover === 'store' ? (
+            <>
+              <div className="pop-title">Current store</div>
+              <div className="menu-item">
+                <span className="chip cyan">
+                  <Icon name="Store" size={17} />
+                </span>
+                <span>
+                  <b>{shop.store.name}</b>
+                  <small>{shop.store.address}</small>
+                </span>
               </div>
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button type="submit" className="btn btn-primary" style={{ flex: 1, minHeight: 52 }}>
-                  Save key
+              <button type="button" className="menu-item" onClick={() => navigate('/settings')}>
+                <Icon name="Settings2" size={17} /> Store settings
+              </button>
+              <button type="button" className="menu-item" onClick={() => navigate('/inventory')}>
+                <Icon name="Warehouse" size={17} /> View warehouses
+              </button>
+            </>
+          ) : (
+            <div className="notification-pop">
+              <div className="pop-head">
+                <b>Notifications</b>
+                <button type="button" className="textlink" onClick={markAllRead}>
+                  Mark all read
                 </button>
+              </div>
+              {activities.slice(0, 4).map((a, i) => (
                 <button
+                  key={i}
                   type="button"
-                  className="btn"
-                  style={{ flex: 1, minHeight: 52 }}
-                  onClick={() => setKeyModalOpen(false)}
+                  className="activity"
+                  onClick={() => a.go && navigate(`/${a.go}`)}
                 >
-                  Cancel
+                  <span className={`chip ${a.color}`}>
+                    <Icon name={a.icon} size={17} />
+                  </span>
+                  <span>
+                    <b>{a.title}</b>
+                    <small>{a.info}</small>
+                  </span>
                 </button>
-              </div>
-            </form>
-            <button
-              type="button"
-              className="btn btn-danger-quiet btn-sm"
-              style={{ marginTop: 10 }}
-              onClick={handleKeyRemove}
-            >
-              Remove saved key
-            </button>
-          </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
+      ) : null}
+      {popover ? <div className="pop-shade" onClick={() => setPopover(null)} aria-hidden="true" /> : null}
+
+      {/* Floating voice orb */}
+      <div id="voice">
+        <button
+          type="button"
+          className={`orb${isDashboard ? ' lit' : ''}`}
+          data-do="orb"
+          aria-label="Open AI Assistant"
+          onClick={handleOrb}
+        >
+          <span className="orb-core">
+            {[9, 19, 29, 15, 24, 13, 7].map((h, i) => (
+              <i key={i} style={{ height: h }} />
+            ))}
+          </span>
+        </button>
+      </div>
+
+      {/* Global search modal */}
+      <Modal open={searchOpen} title="Search" icon="Search" className="search-modal" onClose={() => setSearchOpen(false)}>
+        <label className="searchbox large">
+          <Icon name="Search" size={17} />
+          <input
+            id="globalSearch"
+            ref={searchInputRef}
+            placeholder="Search products, invoices, contacts or pages"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const first = pageResults[0] ?? productResults[0] ?? saleResults[0] ?? contactResults[0];
+                if (first) {
+                  setSearchOpen(false);
+                  if ('to' in first) navigate(first.to);
+                }
+              }
+            }}
+          />
+        </label>
+        <div className="search-results">
+          {pageResults.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setSearchOpen(false);
+                navigate(t.to);
+              }}
+            >
+              <Icon name={t.icon} size={17} /> {t.label}
+              <small>Page</small>
+            </button>
+          ))}
+          {productResults.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setSearchOpen(false);
+                navigate('/products');
+              }}
+            >
+              <Icon name="Package" size={17} /> {p.name}
+              <small>{p.sku}</small>
+            </button>
+          ))}
+          {saleResults.map((s) => (
+            <button
+              key={s.id}
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setSearchOpen(false);
+                navigate('/sales');
+              }}
+            >
+              <Icon name="ReceiptText" size={17} /> #INV-{s.id}
+              <small>{shop.contactById(s.customer)?.name ?? 'Walk-in customer'}</small>
+            </button>
+          ))}
+          {contactResults.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                setSearchOpen(false);
+                navigate('/contacts');
+              }}
+            >
+              <Icon name="UserRound" size={17} /> {c.name}
+              <small>{c.kind}</small>
+            </button>
+          ))}
+          {q && pageResults.length === 0 && productResults.length === 0 && saleResults.length === 0 && contactResults.length === 0 ? (
+            <div className="empty">
+              <Icon name="SearchX" size={30} />
+              <b>No matches</b>
+              <span>Try a different search.</span>
+            </div>
+          ) : null}
+        </div>
+      </Modal>
+
+      {/* All screens modal */}
+      <Modal open={screensOpen} title="All screens" icon="LayoutGrid" className="screen-modal" onClose={() => setScreensOpen(false)}>
+        <div className="screen-grid">
+          <button
+            type="button"
+            className="jump-tile"
+            onClick={() => {
+              setScreensOpen(false);
+              openAuthModal('in');
+            }}
+          >
+            <span className="chip violet">
+              <Icon name="LogIn" size={18} />
+            </span>
+            <b>Sign In / Sign Up</b>
+          </button>
+          {SCREEN_TILES.map((t, i) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`jump-tile${currentPage === t.id ? ' here' : ''}`}
+              onClick={() => {
+                setScreensOpen(false);
+                navigate(t.to);
+              }}
+            >
+              <span className={`chip ${['cyan', 'violet', 'mint', 'gold'][i % 4]}`}>
+                <Icon name={t.icon} size={18} />
+              </span>
+              <b>{t.label}</b>
+            </button>
+          ))}
+        </div>
+      </Modal>
+
+      {/* Help center modal */}
+      <Modal open={helpOpen} title="Help center" sub="Quick answers for your store" icon="CircleHelp" onClose={() => setHelpOpen(false)}>
+        <details>
+          <summary>How do I make a sale?</summary>
+          <p>Open Point of Sale, tap products to add them to the cart, then choose Cash, Card, Wallet or Credit to pay.</p>
+        </details>
+        <details>
+          <summary>How do I change inventory?</summary>
+          <p>Open Inventory and use Adjust on a product row, or edit the product in Products.</p>
+        </details>
+        <details>
+          <summary>What are customer balances?</summary>
+          <p>Credit sales leave a balance on the customer. Open the invoice in Sales history and mark it as paid when they settle.</p>
+        </details>
+        <details>
+          <summary>What can I ask Tajir AI?</summary>
+          <p>Ask about products, low stock, sales and profit, deliveries and unpaid invoices — by typing or with the microphone.</p>
+        </details>
+        <details>
+          <summary>How does the demo work?</summary>
+          <p>
+            The workspace uses illustrative retail figures from 9 December 2026. Reports include sample historical totals. Your edits
+            are saved in this browser. Sign-in, payment and assistant actions are simulations. No real account or charge is created.
+          </p>
+        </details>
+        <div className="form-actions">
+          <button type="button" className="btn" onClick={() => { setHelpOpen(false); setScreensOpen(true); }}>
+            All screens
+          </button>
+          <button type="button" className="btn" onClick={() => { setHelpOpen(false); navigate('/welcome'); }}>
+            Landing page
+          </button>
+          <button type="button" className="btn primary" onClick={() => { setHelpOpen(false); navigate('/assistant'); }}>
+            Open assistant
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }
+
+export default MainLayout;

@@ -1,229 +1,296 @@
-/**
- * Shared TypeScript types for SMART TAJIR.
- *
- * Field names follow the v18 HTML (`PROD`, `CT_CATS`, `CUST`, `SL_SALES`,
- * `EXLIST`, `BK_ROWS`, …) and the real FastAPI client's /api/v1 contract
- * where it exists. Demo-only fields are marked as such.
- */
+// Shared TypeScript types for SMART TAJIR (React v2).
+//
+// Two layers live side by side:
+//  - Demo types (Product, Contact, Sale, PurchaseOrder, ...) mirror the HTML's
+//    `seed()` demo model exactly — used by the demo fallback in src/data/demo.ts
+//    and src/hooks/useShop.tsx.
+//  - API types (ApiProduct, ApiSale, ApiCustomer, ...) mirror the real FastAPI
+//    responses in API_INVENTORY.md (Decimal money arrives as number OR string).
 
-export type ProductStatus = 'Active' | 'Inactive';
-/** Derived stock state — see `getProductStatus` in src/data/demo.ts. */
-export type StockStatus = 'instock' | 'low' | 'critical' | 'out';
+// ---------------------------------------------------------------- demo model
+export type PriceTier = 'price' | 'trade'; // 'price' = retail, 'trade' = wholesale
+export type Warehouse = 'qty' | 'back' | 'all'; // main branch / reserve / all
+export type DiscountMode = '%' | 'flat';
+export type PaymentMethod = 'Cash' | 'Card' | 'Wallet' | 'Credit';
+export type SaleStatus = 'Paid' | 'Pending';
+export type StockStatus = 'In stock' | 'Low stock' | 'Out of stock';
+export type OrderStatus = 'Pending' | 'Confirmed' | 'In transit' | 'Received';
+export type ContactKind = 'Customer' | 'Vendor';
+export type RoleName = 'Owner' | 'Manager' | 'Accountant' | 'Employee';
+// NOTE: the HTML seed uses role names Owner/Manager/Cashier in staff[] and
+// Manager/Cashier/Stockist in db.roles. The BACKEND has only
+// Owner/Manager/Accountant/Employee — there is NO Cashier role (see api.ts).
+export type StaffRole = 'Owner' | 'Manager' | 'Cashier' | 'Stockist';
+
+export interface Store {
+  name: string;
+  branch: string;
+  address: string;
+  currency: 'PKR' | 'USD' | 'GBP' | 'AED';
+  tax: number; // sales tax %, applied after discounts (seed: 0)
+  owner: string;
+  email: string;
+  phone: string;
+}
 
 export interface Product {
-  /** Stable key used across the app, e.g. "surf", "sugar". */
-  key: string;
-  name: string;
+  id: number;
   sku: string;
-  cat: string;
-  barcode: string;
-  unit: string;
-  /** Selling price in PKR. */
-  price: number;
-  stock: number;
-  /** Reorder minimum. */
-  min: number;
-  status: ProductStatus;
-  /** Units sold per day, Mon–Sun (demo data from v18). */
-  weekly: number[];
+  name: string;
+  category: string;
+  price: number; // retail
+  trade: number; // wholesale
+  cost: number; // unit cost
+  qty: number; // main-branch stock
+  back: number; // reserve-warehouse stock
+  min: number; // reorder level
 }
 
-export interface CategoryProduct {
+export interface Contact {
+  id: number;
   name: string;
-  sku: string;
-  /** Display stock, e.g. "6 packs" (v18 CT_CATS keeps this as text). */
-  stock: string;
-  price: string;
-  status: string;
-  cls: 'ok' | 'low' | 'crit';
-}
-
-export interface Category {
-  name: string;
-  /** Product count shown in v18 (demo aggregate — does not sum from demo products). */
-  count: number;
-  badge: string;
-  icon: string;
-  stockValue: string;
-  lowStock: number;
-  updated: string;
-  products: CategoryProduct[];
-}
-
-export interface Customer {
-  key: string;
-  name: string;
-  ref: string;
+  kind: ContactKind;
   phone: string;
-  orders: number;
-  spent: number;
-  last: string;
-}
-
-/** One receipt in a customer's purchase history (v18 `CUST[key].history`). */
-export interface CustomerHistoryEntry {
-  id: string;
-  date: string;
-  /** 'dec' | 'nov' — the v18 month filter value. */
-  month: string;
-  items: number;
-  pay: string;
-  total: number;
-  /** [line label, amount] — a null amount takes the balancing remainder (v18 receipt logic). */
-  lines: [string, number | null][];
-}
-
-/** A customer with their purchase history (demo data only — no history endpoint exists). */
-export interface CustomerWithHistory extends Customer {
-  history: CustomerHistoryEntry[];
+  email: string;
+  points: number;
+  balance: number;
+  spent: number; // lifetime sales (customers) / purchases (vendors)
 }
 
 export interface SaleItem {
-  productKey?: string;
-  name: string;
+  id: number; // product id (demo snapshot)
   qty: number;
-  price: number | null;
+  name: string;
+  price: number;
+  cost: number;
+  category: string;
 }
 
 export interface Sale {
-  id: string;
-  date: string;
-  items: number;
-  pay: 'Cash' | 'Card' | 'Digital' | 'UPI' | string;
+  id: number; // invoice number, e.g. 10482 -> #INV-10482
+  customer: number; // contact id, 0 = Walk-in
+  payment: PaymentMethod;
+  day: number; // days before "today" (0 = today)
+  time: string; // display string, e.g. '4:28 PM'
+  items: SaleItem[];
   total: number;
-  lines: SaleItem[];
-  customerKey?: string;
+  tax: number;
+  discount: number;
+  status: SaleStatus;
+  newSale?: boolean; // set by finishSale(); summary() adds these to dataSets
 }
 
-export interface Expense {
-  id: string;
-  /** Display date, e.g. "06 Dec 2026" (v18 `EXLIST.date`). */
-  date: string;
-  /** ISO date used by the form's date input (v18 `EXLIST.iso`). */
-  iso?: string;
-  category: string;
-  note: string;
-  amount: number;
-  by?: string;
-}
-
-export interface InventoryItem {
-  key: string;
-  name: string;
-  sku: string;
-  unit: string;
-  min: number;
-  onHand: number;
-}
-
-export interface InventoryMovement {
-  date: string;
-  productKey: string;
-  productName: string;
-  type: 'sale' | 'receiving' | 'correction' | 'adjustment';
+export interface PurchaseOrder {
+  id: number; // e.g. 2086 -> #PO-2086
+  vendor: number; // vendor contact id
+  pid: number; // product id
   qty: number;
-  unit: string;
-  reason: string;
-  by: string;
+  due: number; // signed days relative to today (+ future, - past)
+  status: OrderStatus;
+  unit: number; // unit cost at order time
+  name: string; // product name snapshot
 }
 
-export interface Supplier {
-  key: string;
+export interface Staff {
   name: string;
-  ref: string;
-  contact: string;
-  status: 'Active' | 'Inactive';
+  email: string;
+  role: StaffRole;
 }
 
-export interface PurchaseOrderLine {
-  key: string;
-  name: string;
-  qty: number;
-  rate: number;
+export interface AppEvent {
+  icon: string;
+  color: string;
+  title: string;
+  info: string;
+  go?: string;
 }
 
-export interface Purchase {
-  id: string;
-  date: string;
-  supplierKey: string;
-  supplierName: string;
-  status: 'pending' | 'approved' | 'received' | 'rejected';
-  lines: PurchaseOrderLine[];
-  total: number;
+export interface ChatMessage {
+  q: string;
+  a: string;
+  action: string;
+  label: string;
+  val: string | number;
+  method: 'text' | 'voice';
 }
 
-export type UserRole = 'owner' | 'manager' | 'cashier';
+export interface HeldCart {
+  cart: { id: number; qty: number }[];
+  discount: number;
+  discountMode: DiscountMode;
+  customer: number;
+  priceTier: PriceTier;
+}
 
-export interface User {
-  id?: string | number;
-  username: string;
-  name?: string;
-  role?: UserRole;
-  email?: string;
+export interface ShopState {
+  products: Product[];
+  contacts: Contact[];
+  sales: Sale[];
+  orders: PurchaseOrder[];
+  categories: string[];
+  store: Store;
+  staff: Staff[];
+  events: AppEvent[];
+  read: boolean;
+  history: ChatMessage[];
+  held: HeldCart[];
+  cart: { id: number; qty: number }[];
+  customer: number;
+  discount: number;
+  discountMode: DiscountMode;
+  priceTier: PriceTier;
+  roles: Record<'Manager' | 'Cashier' | 'Stockist', boolean[]>; // [sales, inventory, purchases, reports, staff]
 }
 
 export interface Settings {
-  storeName: string;
-  storeCity: string;
-  storeAddress: string;
-  /** 'English' | 'Urdu' — drives the Whisper language hint. */
-  language: 'English' | 'Urdu';
-  currency: string;
-  lowStockAlerts: boolean;
-  [key: string]: unknown;
+  name: string;
+  branch: string;
+  address: string;
+  currency: Store['currency'];
+  tax: number;
+  owner: string;
+  email: string;
+  phone: string;
 }
 
-export type VoiceState =
-  | 'Idle'
-  | 'Listening'
-  | 'Processing'
-  | 'Recognized'
-  | 'Clarification'
-  | 'Confirmation'
-  | 'Executing'
-  | 'Completed'
-  | 'Failed';
+// ------------------------------------------------------- real backend types
+// Money: the backend returns Decimal as a JSON number on Pydantic-model
+// endpoints and as a STRING on hand-built dict endpoints. Always normalise
+// with `toNum()` in services/api.ts.
+export type DecimalLike = number | string;
 
-export interface Toast {
-  id: number;
-  message: string;
-}
-
-export interface DashboardAggregates {
-  /** DEMO aggregates from v18 — they do NOT sum from the demo products. */
-  todaysSales: number;
-  todaysSalesDeltaPct: number;
-  totalRevenue: number;
-  totalRevenueDeltaPct: number;
-  totalProducts: number;
-  lowStockAlerts: number;
-  pendingPurchases: number;
-  netProfit: number;
-  /** Voice answers (v18 ndHandleVoiceCommand). */
-  lowStockCount: number;
-  outOfStockCount: number;
-  cookingOilWeeklySold: number;
-}
-
-export interface BackupRow {
+export interface ApiUser {
   id: string;
-  /** Display timestamp, e.g. "06 Dec 2026 · 11:15" (v18 `BK_ROWS.ts`). */
-  date: string;
-  size: string;
-  type: string;
-  status: string;
-  /** v18 `BK_ROWS` fields (demo data / live rows that carry them). */
-  local?: string;
-  drive?: string;
-  hash?: string;
-  /** Short "06 Dec, 11:15" form used by the Last Backup KPI. */
-  kpi?: string;
+  username: string;
+  status: 'active' | 'disabled';
+  roles: string[];
 }
 
-/** One week of daily figures driving the Reports screen (v18 `RP_DATA`). */
-export interface WeeklyReportDataset {
-  dates: string[];
-  rev: number[];
-  cogs: number[];
-  exp: number[];
+export interface ApiCategory {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  is_active: boolean;
+}
+
+export interface ApiProduct {
+  id: string;
+  category_id: string | null;
+  sku: string;
+  barcode: string | null;
+  name: string;
+  unit: string;
+  selling_price: DecimalLike;
+  cost_price: DecimalLike;
+  tax_rate: DecimalLike;
+  minimum_stock: DecimalLike;
+  is_active: boolean;
+}
+
+export interface ApiInventoryBalance {
+  product_id: string;
+  name: string;
+  sku: string;
+  quantity: DecimalLike;
+  minimum_stock: DecimalLike;
+  low_stock: boolean;
+}
+
+export interface ApiStockMovement {
+  id: string;
+  product_id: string;
+  quantity_delta: DecimalLike;
+  movement_type: string;
+  reason: string;
+  reference_type: string | null;
+  reference_id: string | null;
+  actor_user_id: string;
+  idempotency_key: string;
+}
+
+export interface ApiSale {
+  id: string;
+  status: 'draft' | 'completed' | 'voided';
+  subtotal: DecimalLike;
+  discount_total: DecimalLike;
+  tax_total: DecimalLike;
+  total_amount: DecimalLike;
+  paid_amount: DecimalLike;
+  balance_due: DecimalLike;
+  receipt_number: string | null;
+  created_at?: string;
+}
+
+export interface ApiPayment {
+  id: string;
+  method: string;
+  status: 'pending' | 'completed' | 'failed' | 'refunded';
+  amount: DecimalLike;
+}
+
+export interface ApiCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ApiExpense {
+  id: string;
+  category: string;
+  amount: DecimalLike;
+  description: string | null;
+  incurred_at: string;
+  created_at: string;
+}
+
+export interface ApiSalesReport {
+  revenue: DecimalLike;
+  cost: DecimalLike;
+  gross_profit: DecimalLike;
+  expenses: DecimalLike;
+  estimated_net_profit: DecimalLike;
+  sale_count: number;
+  profit_methodology?: string;
+}
+
+export interface ApiTopProduct {
+  product_id: string;
+  name: string;
+  sku: string;
+  quantity: DecimalLike;
+  sales_value: DecimalLike;
+}
+
+export interface ApiStoreSettings {
+  name: string;
+  city: string;
+  address: string;
+  tax_rate: string; // e.g. "5%" — display-only; POS tax comes from product tax_rate
+}
+
+export interface ApiBackup {
+  id: string;
+  file_name: string;
+  checksum_sha256: string;
+  size_bytes: number;
+  algorithm: string;
+  drive_file_id: string | null;
+  drive_uploaded_at: string | null;
+  created_at: string;
+}
+
+export interface NlpEnvelope<T> {
+  ok: boolean;
+  data: T | null;
+  error: { code: string; message: string } | null;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
 }

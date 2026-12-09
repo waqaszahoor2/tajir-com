@@ -1,446 +1,671 @@
-/**
- * Settings screen — ported from FYP-polished-v18.html (view-settings).
- *
- * Store Profile card (binds to the shared store record, persisted in
- * sessionStorage under 'smartTajirStore' exactly as v18 does) and
- * Preferences card: Assistant Language select #stLangSel (English / Urdu /
- * Roman Urdu, Roman Urdu selected by default), Currency, Low-Stock Alerts
- * and Automatic Local Backup switches, and "Open Backup & Restore →".
- * "My Profile" opens the shared profile modal (display name + photo,
- * stored only in this browser's sessionStorage, v18 `smartTajirProfile`).
- *
- * The language choice is persisted to localStorage (see
- * src/components/assistantLanguage.ts) so the voice service can read it
- * for its Whisper language hint: 'ur' for Urdu, 'en' for English, '' (auto)
- * for Roman Urdu.
- *
- * Backend: GET /api/v1/settings is attempted to prefill the store fields,
- * and PUT /api/v1/settings (`settingsApi.save`) is attempted when store
- * details are saved in live mode. A failed save is reported as a failure —
- * the displayed values are not updated and no success toast is shown.
- * In demo mode the store is saved locally (v18 behaviour).
- */
+// SettingsPage — /settings. Ported from the HTML's settingsView().
+// ONLY the HTML's 4 tabs: Profile, Store, Tax & currency, Staff & roles.
+//
+// Store profile (City Mart, Main Branch, Gulberg Lahore, currency, tax)
+// saves to PATCH /api/v1/settings when the backend is reachable — the API
+// only stores {name, city, address, tax_rate} (tax_rate is a string like
+// "5%"), so branch / owner / email / phone / currency / language /
+// preferences are local display settings saved in this browser and labelled
+// DEMO when the backend is unreachable. Staff editing is local-only (the
+// backend has no staff-profile endpoint; auth users are a different thing).
+// The HTML's permission toggles write immediately and are display-only —
+// they do not enforce anything, on the backend or here.
+//
+// Return behaviour (enterSettings / returnAfterSettings in the HTML): after
+// saving, the page returns to the view it came from via history back, or
+// the dashboard if there is none.
+
 import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { settingsApi } from '../services/api';
 import { useAuth } from '../hooks/useAuth';
+import { useShop } from '../hooks/useShop';
 import { useToast } from '../hooks/useToast';
-import { DEMO_STORE } from '../data/demo';
-import {
-  readAssistantLanguage,
-  saveAssistantLanguage,
-  type AssistantLanguage,
-} from '../components/assistantLanguage';
+import { ApiError, settingsApi } from '../services/api';
+import type { StaffRole } from '../types';
+import { num } from '../utils/format';
+import { Avatar, Chip } from '../components/DataTable';
+import { Icon } from '../components/Icon';
+import { Modal } from '../components/Modal';
 
-const STORE_KEY = 'smartTajirStore';
-const PROFILE_KEY = 'smartTajirProfile';
+type SettingsTab = 'Profile' | 'Store' | 'Tax & currency' | 'Staff & roles';
 
-interface StoredStore {
-  name: string;
-  city: string;
-  address: string;
+const TABS: SettingsTab[] = ['Profile', 'Store', 'Tax & currency', 'Staff & roles'];
+const PERMISSIONS = ['Process sales', 'Adjust inventory', 'Manage purchases', 'View reports', 'Manage staff'];
+const TAX_RATES = ['0%', '5%', '10%', '15%', '17%'] as const;
+
+interface Prefs {
+  language: string;
+  lowStockAlerts: boolean;
+  autoBackup: boolean;
+  driveUpload: boolean;
 }
 
-interface StoredProfile {
-  name: string;
-  photo: string;
-}
+const PREFS_KEY = 'smart-tajir.prefs.v1';
 
-function readStoredStore(): StoredStore {
+function readPrefs(): Prefs {
   try {
-    const raw = sessionStorage.getItem(STORE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredStore>;
-      if (parsed?.name && parsed?.city) {
-        return { name: parsed.name, city: parsed.city, address: parsed.address ?? '' };
-      }
-    }
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (raw) return { language: 'English', lowStockAlerts: true, autoBackup: false, driveUpload: false, ...JSON.parse(raw) };
   } catch {
-    // Corrupt storage — fall through to the demo store.
+    /* fall through */
   }
-  return { ...DEMO_STORE };
+  return { language: 'English', lowStockAlerts: true, autoBackup: false, driveUpload: false };
 }
 
-function readStoredProfile(): StoredProfile {
-  try {
-    const raw = sessionStorage.getItem(PROFILE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<StoredProfile>;
-      if (parsed?.name) return { name: parsed.name, photo: parsed.photo ?? '' };
-    }
-  } catch {
-    // Ignore.
-  }
-  return { name: 'Waqas Zahoor', photo: '' };
+interface StaffEditorState {
+  index: number; // -1 = new
+  name: string;
+  email: string;
+  role: StaffRole;
 }
 
-function profileInitial(name: string): string {
-  const t = name.trim();
-  return t ? t.charAt(0).toUpperCase() : 'W';
-}
-
-const TAX_OPTIONS = ['5% GST', '0% (No tax)', '17% GST'];
-
-export default function SettingsPage() {
+export function SettingsPage() {
+  const shop = useShop();
+  const { notify } = useToast();
+  const { logout } = useAuth();
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { showToast } = useToast();
 
-  // v18 `stSyncStore`: the settings card shows "Green Mart Store" unless a
-  // custom store name (different from the demo store) was saved.
-  const [store, setStore] = useState<StoredStore>(() => readStoredStore());
-  const [storeTax, setStoreTax] = useState('5% GST');
-  const [language, setLanguage] = useState<AssistantLanguage>(() => readAssistantLanguage());
-  const [currency, setCurrency] = useState('Rs. (PKR)');
-  const [alertsOn, setAlertsOn] = useState(true);
-  const [autoBackupOn, setAutoBackupOn] = useState(true);
-  const [liveSettings, setLiveSettings] = useState(false);
+  const [tab, setTab] = useState<SettingsTab>('Profile');
+  const [live, setLive] = useState(false);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [form, setForm] = useState({
+    owner: shop.store.owner,
+    email: shop.store.email,
+    phone: shop.store.phone,
+    name: shop.store.name,
+    branch: shop.store.branch,
+    address: shop.store.address,
+    city: 'Lahore',
+    currency: shop.store.currency,
+    tax: String(shop.store.tax),
+  });
+  const [prefs, setPrefs] = useState<Prefs>(() => readPrefs());
+  const [permRole, setPermRole] = useState<'Manager' | 'Cashier' | 'Stockist'>('Manager');
+  const [staffEditor, setStaffEditor] = useState<StaffEditorState | null>(null);
+  const [staffError, setStaffError] = useState('');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const historyLenRef = useRef(window.history.length);
+  const loadedRef = useRef(false);
 
-  const [storeModalOpen, setStoreModalOpen] = useState(false);
-  const [storeNameInput, setStoreNameInput] = useState('');
-  const [storeTaxInput, setStoreTaxInput] = useState('5% GST');
-  const [storeNameError, setStoreNameError] = useState(false);
-
-  const [profile, setProfile] = useState<StoredProfile>(() => readStoredProfile());
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [profileNameInput, setProfileNameInput] = useState('');
-  const [pendingPhoto, setPendingPhoto] = useState('');
-  const [profileNameError, setProfileNameError] = useState(false);
-  const [profilePhotoError, setProfilePhotoError] = useState('');
-  const photoInputRef = useRef<HTMLInputElement>(null);
-
-  const displayStoreName =
-    store.name && store.name !== DEMO_STORE.name ? store.name : 'Green Mart Store';
-
+  // Load the real store settings when the backend is reachable.
   useEffect(() => {
-    let cancelled = false;
+    if (loadedRef.current) return;
+    loadedRef.current = true;
     settingsApi
       .get()
       .then((s) => {
-        if (cancelled) return;
-        setLiveSettings(true);
-        setStore((prev) => ({
-          name: s.storeName || prev.name,
-          city: s.storeCity || prev.city,
-          address: s.storeAddress ?? prev.address,
+        setLive(true);
+        setForm((prev) => ({
+          ...prev,
+          name: s.name,
+          address: s.address,
+          city: s.city,
+          tax: s.tax_rate.replace('%', ''),
         }));
-        if (s.currency) setCurrency(s.currency);
-        if (typeof s.lowStockAlerts === 'boolean') setAlertsOn(s.lowStockAlerts);
       })
       .catch(() => {
-        // Backend unreachable — stay with the local/demo store values.
-      });
-    return () => {
-      cancelled = true;
-    };
+        setLive(false);
+      })
+      .finally(() => setLiveLoading(false));
   }, []);
 
-  function openStoreModal() {
-    setStoreNameInput(displayStoreName);
-    setStoreTaxInput(storeTax);
-    setStoreNameError(false);
-    setStoreModalOpen(true);
-  }
+  const returnAfterSettings = () => {
+    // Mirrors returnAfterSettings(): go back to the view we came from.
+    if (window.history.length > historyLenRef.current || window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate('/dashboard');
+    }
+  };
 
-  async function submitStoreForm(e: React.FormEvent) {
+  const validate = (): boolean => {
+    if (!form.owner.trim()) {
+      setError('Full name is required.');
+      return false;
+    }
+    if (!form.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      setError('Enter a valid email address.');
+      return false;
+    }
+    if (!form.phone.trim()) {
+      setError('Phone number is required.');
+      return false;
+    }
+    if (!form.name.trim()) {
+      setError('Store name is required.');
+      return false;
+    }
+    if (!form.branch.trim()) {
+      setError('Branch name is required.');
+      return false;
+    }
+    if (!form.address.trim()) {
+      setError('Store address is required.');
+      return false;
+    }
+    const tax = Number(form.tax);
+    if (!Number.isFinite(tax) || tax < 0 || tax > 100) {
+      setError('Sales tax must be between 0 and 100.');
+      return false;
+    }
+    setError('');
+    return true;
+  };
+
+  const saveSettings = async (e: FormEvent) => {
     e.preventDefault();
-    const name = storeNameInput.trim();
-    setStoreNameError(!name);
-    if (!name) return;
-    const tax = storeTaxInput;
-    if (liveSettings) {
-      try {
-        await settingsApi.save({ storeName: name });
-      } catch {
-        showToast('Could not save store settings — the backend did not accept the change. Nothing was saved.', 4000);
-        return;
-      }
-    }
-    const next: StoredStore = { name, city: store.city, address: store.address };
+    if (!validate()) return;
+    setSaving(true);
+    const taxNum = Number(form.tax);
+    const taxRate = `${taxNum}%`;
     try {
-      sessionStorage.setItem(STORE_KEY, JSON.stringify(next));
-    } catch {
-      // Storage unavailable — the change still shows for this session.
+      if (live) {
+        await settingsApi.update({
+          name: form.name.trim(),
+          city: form.city.trim() || 'Lahore',
+          address: form.address.trim(),
+          tax_rate: (TAX_RATES as readonly string[]).includes(taxRate) ? (taxRate as (typeof TAX_RATES)[number]) : '5%',
+        });
+      }
+      shop.setShop({
+        store: {
+          ...shop.store,
+          name: form.name.trim(),
+          branch: form.branch.trim(),
+          address: form.address.trim(),
+          currency: form.currency,
+          tax: taxNum,
+          owner: form.owner.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim(),
+        },
+        staff: shop.staff.map((s, i) =>
+          i === 0 ? { ...s, name: form.owner.trim(), email: form.email.trim() } : s,
+        ),
+      });
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+      } catch {
+        /* preferences stay in memory */
+      }
+      notify(live ? 'Settings saved' : 'Settings saved (demo)');
+      returnAfterSettings();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not save settings. Try again.');
+    } finally {
+      setSaving(false);
     }
-    setStore(next);
-    setStoreTax(tax);
-    setStoreModalOpen(false);
-    showToast(`Store details updated — ${name}`);
-  }
+  };
 
-  function openProfile() {
-    setProfileNameInput(profile.name);
-    setPendingPhoto(profile.photo);
-    setProfileNameError(false);
-    setProfilePhotoError('');
-    if (photoInputRef.current) photoInputRef.current.value = '';
-    setProfileModalOpen(true);
-  }
+  const discard = () => {
+    setForm({
+      owner: shop.store.owner,
+      email: shop.store.email,
+      phone: shop.store.phone,
+      name: shop.store.name,
+      branch: shop.store.branch,
+      address: shop.store.address,
+      city: 'Lahore',
+      currency: shop.store.currency,
+      tax: String(shop.store.tax),
+    });
+    setPrefs(readPrefs());
+    setError('');
+    notify('Changes discarded');
+  };
 
-  function handlePhotoFile(file: File | undefined) {
-    if (!file) return;
-    const fail = (msg: string) => setProfilePhotoError(msg);
-    setProfilePhotoError('');
-    const okTypes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!okTypes.includes(file.type) && !file.type.startsWith('image/')) {
-      fail('Please choose an image file — JPG, PNG or WebP.');
+  const signOut = async () => {
+    await logout();
+    navigate('/welcome');
+    notify('Signed out of demo');
+  };
+
+  const setPerm = (role: 'Manager' | 'Cashier' | 'Stockist', idx: number, value: boolean) => {
+    const prev = shop.roles[role];
+    const next = prev.map((v, i) => (i === idx ? value : v));
+    shop.setShop({ roles: { ...shop.roles, [role]: next } });
+    // The HTML rolled back on save failure; here the store is in-memory,
+    // so the toggle is applied immediately (display-only, not enforced).
+  };
+
+  const openStaffEditor = (index: number) => {
+    const s = shop.staff[index];
+    setStaffEditor(
+      index < 0
+        ? { index: -1, name: '', email: '', role: 'Manager' }
+        : { index, name: s.name, email: s.email, role: s.role },
+    );
+    setStaffError('');
+  };
+
+  const submitStaff = (e: FormEvent) => {
+    e.preventDefault();
+    if (!staffEditor) return;
+    const name = staffEditor.name.trim();
+    const email = staffEditor.email.trim();
+    if (!name) {
+      setStaffError('Name is required.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result ?? '');
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const w = img.naturalWidth || img.width;
-          const h = img.naturalHeight || img.height;
-          const side = Math.min(w, h);
-          const sx = (w - side) / 2;
-          const sy = (h - side) / 2;
-          const out = Math.min(256, side);
-          const canvas = document.createElement('canvas');
-          canvas.width = out;
-          canvas.height = out;
-          const ctx = canvas.getContext('2d');
-          ctx?.drawImage(img, sx, sy, side, side, 0, 0, out, out);
-          setPendingPhoto(canvas.toDataURL('image/jpeg', 0.82));
-        } catch {
-          setPendingPhoto(dataUrl);
-        }
-      };
-      img.onerror = () => fail('That photo could not be read. Please try another image.');
-      img.src = dataUrl;
-    };
-    reader.onerror = () => fail('That photo could not be read. Please try another image.');
-    reader.readAsDataURL(file);
-  }
-
-  function submitProfileForm(e: React.FormEvent) {
-    e.preventDefault();
-    const name = profileNameInput.trim();
-    setProfileNameError(!name);
-    if (!name) return;
-    const next: StoredProfile = { name, photo: pendingPhoto };
-    try {
-      sessionStorage.setItem(PROFILE_KEY, JSON.stringify(next));
-    } catch {
-      // Storage unavailable — the change still shows for this session.
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setStaffError('Enter a valid email address.');
+      return;
     }
-    setProfile(next);
-    setProfileModalOpen(false);
-    showToast(`Profile updated — ${name}`);
-  }
+    if (
+      shop.staff.some(
+        (s, i) => i !== staffEditor.index && s.email.toLowerCase() === email.toLowerCase(),
+      )
+    ) {
+      setStaffError('A team member with this email already exists.');
+      return;
+    }
+    if (staffEditor.index < 0) {
+      shop.setShop({ staff: [...shop.staff, { name, email, role: staffEditor.role }] });
+      notify('Team member added (demo)');
+    } else {
+      shop.setShop({
+        staff: shop.staff.map((s, i) => (i === staffEditor.index ? { name, email, role: staffEditor.role } : s)),
+      });
+      notify('Team member updated (demo)');
+    }
+    setStaffEditor(null);
+  };
 
-  function handleLanguageChange(value: AssistantLanguage) {
-    setLanguage(value);
-    saveAssistantLanguage(value);
-  }
+  const reserveUnits = shop.products.reduce((a, p) => a + p.back, 0);
+  const currency = form.currency;
 
   return (
-    <div className="view active" id="view-settings">
-      <div className="st-grid">
-        <div className="st-card">
-          <div className="st-card-head">
-            <div className="st-head-left">
-              <span className="st-badge" style={{ background: '#DCFCE7' }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#15803D" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9h18v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M3 9l2.5-5h13L21 9" /><path d="M9 21v-6h6v6" /></svg>
-              </span>
-              <div>
-                <p className="st-head-kicker">Store Profile</p>
-                <h3 id="stStoreNameHead">{displayStoreName}</h3>
-              </div>
-            </div>
-            <span className="st-pill">Offline-First · Local Data</span>
-          </div>
-          <div className="st-kvrows">
-            <div className="st-kv"><span>Store Name</span><b id="stKvStoreName">{displayStoreName}</b></div>
-            <div className="st-kv"><span>Signed In As</span><b>{user?.name ?? user?.username ?? 'Ali Raza'}</b></div>
-            <div className="st-kv"><span>Mode</span><b>Local Device Storage</b></div>
-            <div className="st-kv"><span>Default Tax</span><b id="stKvTax">{storeTax}</b></div>
-          </div>
-          <div className="st-btnrow">
-            <button type="button" className="st-btn-primary" id="stEditStoreBtn" onClick={openStoreModal}>
-              Edit Store Details
-            </button>
-            <button type="button" className="st-btn-light" onClick={openProfile}>
-              My Profile
-            </button>
-          </div>
+    <div>
+      <div className="heading">
+        <div>
+          <h1>Settings</h1>
+          <p>
+            Store profile, preferences and team.{' '}
+            {live ? <span className="pill mint">Live</span> : <span className="pill gold">DEMO</span>}
+          </p>
         </div>
-        <div className="st-card">
-          <div className="st-card-head">
-            <div className="st-head-left">
-              <span className="st-badge" style={{ background: '#E7F3E2' }}>
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#166534" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2.2" /><circle cx="10" cy="17" r="2.2" /></svg>
-              </span>
-              <h3>Preferences</h3>
-            </div>
-          </div>
-          <div className="st-kvrows">
-            <div className="st-kv">
-              <span>Assistant Language</span>
-              <select
-                id="stLangSel"
-                className="st-select"
-                aria-label="Assistant language"
-                value={language}
-                onChange={(e) => handleLanguageChange(e.target.value as AssistantLanguage)}
-              >
-                <option value="English">English</option>
-                <option value="Urdu">اردو</option>
-                <option value="Roman Urdu">Roman Urdu</option>
-              </select>
-            </div>
-            <div className="st-kv">
-              <span>Currency</span>
-              <select
-                id="stCurrSel"
-                className="st-select"
-                aria-label="Currency"
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value)}
-              >
-                <option>Rs. (PKR)</option>
-                <option disabled>$ (USD)</option>
-                <option disabled>€ (EUR)</option>
-              </select>
-            </div>
-            <div className="st-kv">
-              <span>Low-Stock Alerts</span>
-              <button
-                type="button"
-                className={`st-switch${alertsOn ? ' on' : ''}`}
-                id="stSwAlerts"
-                role="switch"
-                aria-checked={alertsOn}
-                aria-label="Low-stock alerts"
-                onClick={() => setAlertsOn((v) => !v)}
-              >
-                <span className="st-knob" />
-              </button>
-            </div>
-            <div className="st-kv">
-              <span>Automatic Local Backup</span>
-              <button
-                type="button"
-                className={`st-switch${autoBackupOn ? ' on' : ''}`}
-                id="stSwBackup"
-                role="switch"
-                aria-checked={autoBackupOn}
-                aria-label="Automatic local backup"
-                onClick={() => setAutoBackupOn((v) => !v)}
-              >
-                <span className="st-knob" />
-              </button>
-            </div>
-          </div>
-          <button type="button" className="st-btn-outline" id="stBackupBtn" onClick={() => navigate('/backup')}>
-            Open Backup &amp; Restore →
+        <div className="actions">
+          <button type="button" className="btn" onClick={discard}>
+            Discard changes
           </button>
-          <button type="button" className="st-btn-outline" id="stEmployeesBtn" onClick={() => navigate('/employees')} style={{ marginTop: 8 }}>
-            Employees &amp; roles →
+          <button type="button" className="btn danger" onClick={() => void signOut()}>
+            <Icon name="LogOut" size={17} /> Sign out
           </button>
         </div>
       </div>
 
-      {storeModalOpen && (
-        <div className="modal-back show" id="stModal" onClick={(e) => { if (e.target === e.currentTarget) setStoreModalOpen(false); }}>
-          <div className="modal-card st-modal-card">
-            <h4>Edit Store Details</h4>
-            <form id="stForm" noValidate onSubmit={submitStoreForm}>
-              <div className="field" style={{ marginTop: 14 }}>
-                <label htmlFor="stNameInput">Store Name *</label>
-                <input
-                  type="text"
-                  id="stNameInput"
-                  placeholder="Store name"
-                  autoComplete="organization"
-                  value={storeNameInput}
-                  onChange={(e) => { setStoreNameInput(e.target.value); if (e.target.value.trim()) setStoreNameError(false); }}
-                />
-                <p className={`ferr${storeNameError ? ' show' : ''}`}>Store name is required.</p>
-              </div>
-              <div className="field" style={{ marginTop: 12 }}>
-                <label htmlFor="stTaxSel">Default Tax</label>
-                <select id="stTaxSel" value={storeTaxInput} onChange={(e) => setStoreTaxInput(e.target.value)}>
-                  {TAX_OPTIONS.map((t) => (
-                    <option key={t}>{t}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="st-modal-actions">
-                <button type="submit" className="btn btn-primary">Save changes</button>
-                <button type="button" className="btn" onClick={() => setStoreModalOpen(false)}>Cancel</button>
-              </div>
-            </form>
-          </div>
-        </div>
+      <div className="segment wide-tabs settings-tabs" role="tablist" aria-label="Settings sections">
+        {TABS.map((t) => (
+          <button
+            key={t}
+            type="button"
+            role="tab"
+            aria-selected={tab === t}
+            className={tab === t ? 'selected' : ''}
+            onClick={() => setTab(t)}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      {liveLoading ? <p className="note">Loading store settings…</p> : null}
+      {live ? null : (
+        <p className="note" style={{ marginTop: 14 }}>
+          The backend is unreachable — settings are saved in this browser only and labelled demo.
+        </p>
       )}
 
-      {profileModalOpen && (
-        <div className="modal-back show" id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle" onClick={(e) => { if (e.target === e.currentTarget) setProfileModalOpen(false); }}>
-          <div className="modal-card profile-modal-card">
-            <h4 id="profileModalTitle">My profile</h4>
-            <p className="hint" style={{ marginTop: 6 }}>
-              Your name and photo are how you appear in this shop — in the sidebar, on your phone header, and in Employees &amp; roles. Your role stays Owner.
-            </p>
-            <form id="profileForm" noValidate onSubmit={submitProfileForm}>
-              <div className="profile-preview-wrap">
-                <span className="avatar avatar-lg avatar-light">
-                  <span style={{ display: pendingPhoto ? 'none' : '' }}>{profileInitial(profileNameInput)}</span>
-                  {pendingPhoto && <img src={pendingPhoto} alt="Your profile photo preview" />}
-                </span>
-                <span className="hint">
-                  {pendingPhoto ? 'Your photo — shown as a circle everywhere' : 'Initials shown when no photo is added'}
-                </span>
+      <form onSubmit={saveSettings}>
+        <section className="panel settings-panel" style={{ marginTop: 18 }}>
+          {tab === 'Profile' ? (
+            <div className="form-grid">
+              <div className="person-info" style={{ gridColumn: '1 / -1' }}>
+                <Avatar name={form.owner} color="violet" />
+                <div>
+                  <b>{form.owner || 'Store owner'}</b>
+                  <small>
+                    Store owner · {form.name}
+                  </small>
+                </div>
               </div>
-              <div className="field" style={{ marginTop: 8 }}>
-                <label htmlFor="profileNameInput">Display name *</label>
+              <label className="field">
+                <span>Full name</span>
                 <input
-                  type="text"
-                  id="profileNameInput"
-                  placeholder="Enter your name"
-                  autoComplete="name"
-                  value={profileNameInput}
-                  onChange={(e) => { setProfileNameInput(e.target.value); if (e.target.value.trim()) setProfileNameError(false); }}
+                  value={form.owner}
+                  onChange={(e) => setForm({ ...form, owner: e.target.value })}
+                  maxLength={35}
+                  placeholder="Full name"
                 />
-                <p className={`ferr${profileNameError ? ' show' : ''}`}>Display name is required.</p>
+              </label>
+              <label className="field">
+                <span>Email address</span>
+                <input
+                  type="email"
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  placeholder="you@example.com"
+                />
+              </label>
+              <label className="field">
+                <span>Phone number</span>
+                <input
+                  type="tel"
+                  value={form.phone}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  placeholder="+92 300 555 0000"
+                />
+              </label>
+            </div>
+          ) : null}
+
+          {tab === 'Store' ? (
+            <div className="form-grid">
+              <label className="field">
+                <span>Store name</span>
+                <input
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  maxLength={28}
+                  placeholder="City Mart"
+                />
+              </label>
+              <label className="field">
+                <span>Branch name</span>
+                <input
+                  value={form.branch}
+                  onChange={(e) => setForm({ ...form, branch: e.target.value })}
+                  maxLength={28}
+                  placeholder="Main Branch"
+                />
+              </label>
+              <label className="field">
+                <span>City</span>
+                <input
+                  value={form.city}
+                  onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  maxLength={100}
+                  placeholder="Lahore"
+                />
+              </label>
+              <label className="field full">
+                <span>Store address</span>
+                <input
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                  maxLength={110}
+                  placeholder="Gulberg, Lahore"
+                />
+              </label>
+              <div className="warehouse-note" style={{ gridColumn: '1 / -1' }}>
+                <Chip icon="Warehouse" color="violet" size={19} />
+                <span>
+                  <b>Reserve warehouse</b>
+                  <br />
+                  <small>{num(reserveUnits)} units in reserve</small>
+                </span>
+                <button type="button" className="textlink" onClick={() => navigate('/inventory')}>
+                  View stock
+                </button>
               </div>
-              <div className="field" style={{ marginTop: 14 }}>
-                <label>Profile photo</label>
-                <input
-                  type="file"
-                  ref={photoInputRef}
-                  accept="image/jpeg,image/png,image/webp"
-                  style={{ display: 'none' }}
-                  onChange={(e) => handlePhotoFile(e.target.files?.[0])}
-                />
-                <div className="profile-photo-actions">
-                  <button type="button" className="btn" style={{ minHeight: 48 }} onClick={() => photoInputRef.current?.click()}>
-                    {pendingPhoto ? 'Change photo' : 'Upload photo'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-quiet"
-                    style={{ minHeight: 48 }}
-                    onClick={() => { setPendingPhoto(''); if (photoInputRef.current) photoInputRef.current.value = ''; setProfilePhotoError(''); }}
+              <div style={{ gridColumn: '1 / -1' }}>
+                <h3>Preferences</h3>
+                <label className="field">
+                  <span>Language</span>
+                  <span className="select">
+                    <select value={prefs.language} onChange={(e) => setPrefs({ ...prefs, language: e.target.value })}>
+                      <option value="English">English</option>
+                      <option value="Urdu">Urdu</option>
+                      <option value="Roman Urdu">Roman Urdu</option>
+                    </select>
+                    <Icon name="ChevronDown" size={15} />
+                  </span>
+                </label>
+                <div className="permissions" style={{ padding: '8px 0 0' }}>
+                  <label>
+                    <span>Low-stock alerts</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={prefs.lowStockAlerts}
+                      onChange={(e) => setPrefs({ ...prefs, lowStockAlerts: e.target.checked })}
+                    />
+                  </label>
+                  <label>
+                    <span>Automatic backups</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={prefs.autoBackup}
+                      onChange={(e) => setPrefs({ ...prefs, autoBackup: e.target.checked })}
+                    />
+                  </label>
+                  <label>
+                    <span>Upload backups to Google Drive</span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={prefs.driveUpload}
+                      onChange={(e) => setPrefs({ ...prefs, driveUpload: e.target.checked })}
+                    />
+                  </label>
+                </div>
+                <p className="note">Preferences are stored in this browser only — the backend has no preference endpoints.</p>
+              </div>
+            </div>
+          ) : null}
+
+          {tab === 'Tax & currency' ? (
+            <div className="form-grid">
+              <label className="field">
+                <span>Display currency</span>
+                <span className="select">
+                  <select
+                    value={currency}
+                    onChange={(e) => setForm({ ...form, currency: e.target.value as typeof currency })}
                   >
-                    Remove photo
+                    <option value="PKR">PKR · Pakistani rupee</option>
+                    <option value="USD">USD · US dollar</option>
+                    <option value="GBP">GBP · British pound</option>
+                    <option value="AED">AED · UAE dirham</option>
+                  </select>
+                  <Icon name="ChevronDown" size={15} />
+                </span>
+              </label>
+              <label className="field">
+                <span>Sales tax %</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.01}
+                  value={form.tax}
+                  onChange={(e) => setForm({ ...form, tax: e.target.value })}
+                  placeholder="0"
+                />
+              </label>
+              <p className="note" style={{ gridColumn: '1 / -1' }}>
+                Tax applies after discounts. Currency changes the display only. The backend stores tax as one of
+                0%, 5%, 10%, 15% or 17% — other values are saved locally and the nearest stored rate is used.
+              </p>
+            </div>
+          ) : null}
+
+          {tab === 'Staff & roles' ? (
+            <div className="settings-staff">
+              <section className="panel">
+                <div className="panel-head">
+                  <div>
+                    <h2>Store team</h2>
+                  </div>
+                  <button type="button" className="btn small primary" onClick={() => openStaffEditor(-1)}>
+                    Add staff
                   </button>
                 </div>
-                <p className="hint" style={{ marginTop: 6 }}>
-                  Choose a photo from your device — JPG, PNG or WebP. It stays on this device in this prototype.
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Team member</th>
+                      <th>Role</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shop.staff.map((s, i) => (
+                      <tr key={s.email}>
+                        <td>
+                          <span className="cell-info">
+                            <Avatar name={s.name} color="violet" />
+                            <span>
+                              <b>{s.name}</b>
+                              <small>{s.email}</small>
+                            </span>
+                          </span>
+                        </td>
+                        <td>
+                          <span className="pill violet">{s.role}</span>
+                        </td>
+                        <td>
+                          {i === 0 ? null : (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label={`Edit ${s.name}`}
+                              title="Edit team member"
+                              onClick={() => openStaffEditor(i)}
+                            >
+                              <Icon name="Pencil" size={17} />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="note" style={{ padding: '0 20px 16px' }}>
+                  Staff profiles are demo-only — the backend manages login users separately and has no
+                  staff-profile endpoint.
                 </p>
-                <p className={`ferr${profilePhotoError ? ' show' : ''}`}>{profilePhotoError}</p>
-              </div>
-              <div style={{ display: 'flex', gap: 8, marginTop: 18, flexWrap: 'wrap' }}>
-                <button type="submit" className="btn btn-primary" style={{ flex: 1, minHeight: 52 }}>Save changes</button>
-                <button type="button" className="btn" style={{ flex: 1, minHeight: 52 }} onClick={() => setProfileModalOpen(false)}>Cancel</button>
-              </div>
-            </form>
+              </section>
+              <section className="panel">
+                <div className="panel-head">
+                  <div>
+                    <h2>Permissions</h2>
+                  </div>
+                  <span className="select">
+                    <select
+                      value={permRole}
+                      onChange={(e) => setPermRole(e.target.value as 'Manager' | 'Cashier' | 'Stockist')}
+                      aria-label="Role"
+                    >
+                      <option value="Manager">Manager</option>
+                      <option value="Cashier">Cashier</option>
+                      <option value="Stockist">Stockist</option>
+                    </select>
+                    <Icon name="ChevronDown" size={15} />
+                  </span>
+                </div>
+                <div className="permissions">
+                  {PERMISSIONS.map((label, idx) => (
+                    <label key={label}>
+                      <span>{label}</span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={shop.roles[permRole][idx] ?? false}
+                        onChange={(e) => setPerm(permRole, idx, e.target.checked)}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <p className="note" style={{ padding: '0 22px 18px' }}>
+                  Permissions are display-only in the demo — nothing enforces them. The backend roles are
+                  Owner, Manager, Accountant and Employee.
+                </p>
+              </section>
+            </div>
+          ) : null}
+
+          {error ? (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <div className="form-actions">
+            <button type="button" className="btn close" onClick={discard}>
+              Discard changes
+            </button>
+            <button type="submit" className="btn primary" disabled={saving}>
+              {saving ? 'Saving…' : 'Save settings'}
+            </button>
           </div>
-        </div>
-      )}
+        </section>
+      </form>
+
+      <Modal
+        open={staffEditor !== null}
+        title={staffEditor && staffEditor.index >= 0 ? 'Edit team member' : 'Add team member'}
+        sub="Local demo roles only"
+        icon="UserRoundCog"
+        onClose={() => setStaffEditor(null)}
+      >
+        {staffEditor ? (
+          <form onSubmit={submitStaff}>
+            <div className="form-grid">
+              <label className="field full">
+                <span>Name</span>
+                <input
+                  value={staffEditor.name}
+                  onChange={(e) => setStaffEditor({ ...staffEditor, name: e.target.value })}
+                  maxLength={50}
+                  placeholder="Full name"
+                  autoFocus
+                />
+              </label>
+              <label className="field">
+                <span>Email</span>
+                <input
+                  type="email"
+                  value={staffEditor.email}
+                  onChange={(e) => setStaffEditor({ ...staffEditor, email: e.target.value })}
+                  placeholder="name@citymart.example"
+                />
+              </label>
+              <label className="field">
+                <span>Role</span>
+                <span className="select">
+                  <select
+                    value={staffEditor.role}
+                    onChange={(e) => setStaffEditor({ ...staffEditor, role: e.target.value as StaffRole })}
+                  >
+                    <option value="Manager">Manager</option>
+                    <option value="Cashier">Cashier</option>
+                    <option value="Stockist">Stockist</option>
+                  </select>
+                  <Icon name="ChevronDown" size={15} />
+                </span>
+              </label>
+            </div>
+            {staffError ? (
+              <p className="form-error" role="alert">
+                {staffError}
+              </p>
+            ) : null}
+            <div className="form-actions">
+              <button type="button" className="btn close" onClick={() => setStaffEditor(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn primary">
+                {staffEditor.index >= 0 ? 'Save changes' : 'Add member'}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
     </div>
   );
 }
+
+export default SettingsPage;

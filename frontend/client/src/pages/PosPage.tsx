@@ -1,488 +1,938 @@
-import { useMemo, useRef, useState } from 'react';
-import { useAuth } from '../hooks/useAuth';
+// PosPage — posView() / getCart() / cartPanel() / payModal() /
+// finishSale() / invoiceModal() from the HTML, verbatim in structure and
+// copy, plus the "Scanner Offline" pill + Scan button from the brief.
+//
+// CHECKOUT — two paths, never confused:
+//  - LIVE: when the backend is reachable (health probe on mount) and every
+//    cart product has a live catalogue record (matched by SKU, which is
+//    unique), the sale is POSTed to /api/v1/pos/sales with a fresh
+//    idempotency_key and the payment in the same call (Credit = no payment,
+//    balance due). The invoice then shows the live receipt number.
+//  - DEMO: backend unreachable, a product missing from the live catalogue,
+//    or the live POST failing (401/403/409/422/network) — the sale is
+//    completed locally exactly like the HTML's finishSale() (stock
+//    decremented, customer spent/points/balance updated, sale unshifted
+//    with newSale: true) and the invoice is clearly labelled a DEMO receipt.
+//    A failed live attempt NEVER claims a live sale succeeded.
+// The local demo ledger is updated in both paths (it is the UI's ledger);
+// the live backend is the system of record only when its POST succeeds.
+
+import { useEffect, useMemo, useState } from 'react';
+import type { ChangeEvent, FormEvent } from 'react';
+import { useShop } from '../hooks/useShop';
+import type { CartTotals } from '../hooks/useShop';
 import { useToast } from '../hooks/useToast';
-import type { SaleItem } from '../types';
-import { posApi } from '../services/api';
+import type { Contact, PaymentMethod, PriceTier, Product, Sale } from '../types';
 import {
-  getBillNo,
-  recordSale,
-  rs0,
-  rs2,
-  useSessionStore,
-  type SessionSale,
-} from '../services/sessionStore';
-import SalesReceiptModal from '../components/SalesReceiptModal';
+  ApiError,
+  catalogApi,
+  customersApi,
+  healthApi,
+  newIdempotencyKey,
+  posApi,
+  toNum,
+} from '../services/api';
+import type { ApiSale } from '../types';
+import { formatTime, money, num, round } from '../utils/format';
+import { Icon } from '../components/Icon';
+import { categoryColor, Dot, EmptyState } from '../components/DataTable';
+import { Modal } from '../components/Modal';
+import {
+  BillRow,
+  InvoiceModal,
+  PanelHead,
+  demoSaleRow,
+  paymentIconName,
+  settleDemoSaleInShop,
+  type SaleRow,
+} from './shared';
 
-/**
- * Point of Sale — ported from FYP-polished-v18.html (`#salesCheckout`,
- * the "05 POS" section).
- *
- * - Bill card: bill number, customer dropdown, "Scanner Offline" pill,
- *   Clear Bill, product search with a results dropdown, Scan button.
- * - Quick-add chips for the popular products.
- * - Cart table with qty steppers (minimum 1; the ✕ button removes a line),
- *   live subtotal / GST (5%) / total and, for Cash, change due or shortfall.
- * - Payment methods Cash / Card / Digital; Cash shows the cash-received
- *   input with quick-cash chips (Exact / 1,000 / 2,000 / 5,000).
- * - Confirm Sale attempts POST /api/v1/pos/sales and falls back to a local
- *   demo sale, clearly labelled; either way the sale is recorded in the
- *   session store, stock is deducted, and a receipt modal is shown. The
- *   completed sale then appears in Sales history and Inventory movements.
- *
- * Prices and stock come from the demo product list (src/data/demo.ts).
- * v18's POS catalog priced Sugar at Rs. 147 and Eggs at Rs. 320 and had a
- * "Basmati Rice 1 kg" (Rs. 385) that the demo product list does not carry,
- * so the default bill here is Sugar ×2 + Sella Rice 1 kg ×1 (the 1 kg rice
- * in the demo list) at demo prices; everything else follows v18.
- */
+const PAY_METHODS: PaymentMethod[] = ['Cash', 'Card', 'Wallet', 'Credit'];
 
-const POS_CUSTOMERS = ['Walk-in Customer', 'Ayesha K.', 'Bilal A.', 'Usman T.', 'Sana K.', 'Zain A'];
-const QUICK_ADD = ['sugar', 'milk', 'tea', 'surf'] as const;
-
-type Cart = Record<string, number>;
-type PayMethod = 'Cash' | 'Card' | 'Digital';
-
-function parseCash(value: string): number {
-  return parseFloat(value.replace(/rs\.?/i, '').replace(/[,\s]/g, '')) || 0;
+interface InvoiceState {
+  row: SaleRow;
+  success: boolean;
+  live: boolean;
+  apiId?: string;
+  balanceDue?: number;
+  note?: string;
 }
 
-export default function PosPage() {
-  const { user, demoMode } = useAuth();
-  const { showToast } = useToast();
-  const { products, billNo } = useSessionStore();
+export function PosPage() {
+  const shop = useShop();
+  const { notify } = useToast();
+  const currency = shop.store.currency;
 
-  // v18 opens with a bill already started (Sugar ×2, rice ×1).
-  const [cart, setCart] = useState<Cart>({ sugar: 2, sella: 1 });
-  const [customer, setCustomer] = useState('Walk-in Customer');
-  const [custMenuOpen, setCustMenuOpen] = useState(false);
-  const [method, setMethod] = useState<PayMethod>('Cash');
-  const [cashInput, setCashInput] = useState('Rs. 1,000');
-  const [cashFocused, setCashFocused] = useState(false);
-  const [search, setSearch] = useState('');
-  const [resultsOpen, setResultsOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [receipt, setReceipt] = useState<(SessionSale & { cashReceived?: number; changeDue?: number }) | null>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
-  const cashRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('All');
+  const [heldOpen, setHeldOpen] = useState(false);
+  const [newCustomerOpen, setNewCustomerOpen] = useState(false);
+  const [payMethod, setPayMethod] = useState<PaymentMethod | null>(null);
+  const [received, setReceived] = useState('');
+  const [payError, setPayError] = useState<string | null>(null);
+  const [payBusy, setPayBusy] = useState(false);
+  const [invoice, setInvoice] = useState<InvoiceState | null>(null);
+  const [settleBusy, setSettleBusy] = useState(false);
+  const [settleError, setSettleError] = useState<string | null>(null);
+  const [reachable, setReachable] = useState<boolean | null>(null);
+  const [skuMap, setSkuMap] = useState<Map<string, string>>(new Map());
 
-  const by = user?.username ?? 'Cashier';
+  // New-customer form state.
+  const [ncName, setNcName] = useState('');
+  const [ncPhone, setNcPhone] = useState('');
+  const [ncEmail, setNcEmail] = useState('');
+  const [ncBalance, setNcBalance] = useState('');
+  const [ncError, setNcError] = useState<string | null>(null);
+  const [ncBusy, setNcBusy] = useState(false);
 
-  const cartLines = useMemo(
-    () =>
-      Object.entries(cart)
-        .filter(([, qty]) => qty > 0)
-        .map(([key, qty]) => ({ product: products.find((p) => p.key === key), qty }))
-        .filter((l): l is { product: NonNullable<typeof l.product>; qty: number } => l.product !== undefined),
-    [cart, products],
-  );
-  const itemCount = cartLines.reduce((sum, l) => sum + l.qty, 0);
-  const subtotal = cartLines.reduce((sum, l) => sum + l.qty * l.product.price, 0);
-  const gst = Math.round(subtotal * 0.05 * 100) / 100;
-  const total = subtotal + gst;
-  const cash = parseCash(cashInput);
-  const isEmpty = itemCount === 0;
-  const isShort = method === 'Cash' && !isEmpty && cash < total;
-  const confirmDisabled = saving || isEmpty || isShort;
+  useEffect(() => {
+    document.title = 'Point of Sale · SMART TAJIR';
+  }, []);
 
-  const searchHits = useMemo(() => {
-    const q = search.toLowerCase().trim();
-    if (!q) return [];
-    return products.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        p.barcode.includes(q),
-    );
-  }, [search, products]);
-
-  function addToCart(key: string) {
-    setCart((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
-  }
-
-  function changeQty(key: string, delta: number) {
-    setCart((prev) => {
-      const next = Math.max(1, (prev[key] ?? 1) + delta);
-      return { ...prev, [key]: next };
-    });
-  }
-
-  function removeLine(key: string) {
-    setCart((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }
-
-  function setCash(v: number) {
-    setCashInput(rs0(Math.round(v * 100) / 100));
-  }
-
-  function handleClear() {
-    setCart({});
-    setSearch('');
-    setResultsOpen(false);
-    setMethod('Cash');
-    setCash(1000);
-  }
-
-  function handleScan() {
-    const q = search.trim();
-    const exact = products.find((p) => p.barcode === q || p.sku.toLowerCase() === q.toLowerCase());
-    if (exact) {
-      addToCart(exact.key);
-      setSearch('');
-      setResultsOpen(false);
-      return;
-    }
-    showToast('Scanner offline — search or type barcode');
-    searchRef.current?.focus();
-  }
-
-  async function handleConfirm() {
-    if (isEmpty) return;
-    if (method === 'Cash' && cash < total) {
-      cashRef.current?.focus();
-      return;
-    }
-    const doneBill = getBillNo();
-    const lines: SaleItem[] = cartLines.map((l) => ({
-      productKey: l.product.key,
-      name: l.product.name,
-      qty: l.qty,
-      price: l.product.price,
-    }));
-    setSaving(true);
-    let savedToBackend = false;
-    try {
-      await posApi.createSale({
-        items: lines.map((l) => ({ productKey: l.productKey, name: l.name, qty: l.qty, price: l.price ?? 0 })),
-        pay: method,
+  // Backend reachability probe (no-auth health check) + SKU -> live
+  // product-UUID map for the sale POST. The demo shop keeps numeric ids;
+  // the API needs UUIDs, and SKU is the stable unique key.
+  useEffect(() => {
+    let cancelled = false;
+    healthApi
+      .check()
+      .then(() => {
+        if (cancelled) return;
+        setReachable(true);
+        catalogApi
+          .listProducts({ page_size: 100 })
+          .then((page) => {
+            if (!cancelled) setSkuMap(new Map(page.items.map((p) => [p.sku, p.id])));
+          })
+          .catch(() => undefined);
+      })
+      .catch(() => {
+        if (!cancelled) setReachable(false);
       });
-      savedToBackend = true;
-    } catch {
-      // Backend unreachable — fall back to a local demo sale (labelled below).
-      savedToBackend = false;
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // The HTML's editCart() clears the discount when the cart empties.
+  useEffect(() => {
+    if (shop.cartLines.length === 0 && shop.discount !== 0) {
+      shop.setCartDiscount(0, shop.discountMode);
     }
-    const sale = recordSale({
-      customer,
-      payment: method,
-      lines,
-      total,
-      savedToBackend,
-      by,
-    });
-    setSaving(false);
-    showToast(
-      savedToBackend
-        ? `Sale completed · Bill #${doneBill}`
-        : `Sale completed · Bill #${doneBill} — saved locally for this session (demo), not sent to the backend.`,
+  }, [shop.cartLines.length, shop.discount, shop.discountMode]);
+
+  const items = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return shop.products.filter(
+      (p) =>
+        (category === 'All' || p.category === category) &&
+        (!q || `${p.name} ${p.sku}`.toLowerCase().includes(q)),
     );
-    setReceipt({
-      ...sale,
-      cashReceived: method === 'Cash' ? cash : undefined,
-      changeDue: method === 'Cash' ? Math.max(0, cash - total) : undefined,
+  }, [shop.products, query, category]);
+
+  const totalItems = shop.cartLines.reduce((n, l) => n + l.qty, 0);
+  const any = shop.cartLines.length > 0;
+  const nextInvoiceId = (shop.sales[0]?.id ?? 10000) + 1;
+
+  // --- cart actions (HTML editCart / clearCart) ---------------------------
+  function addProduct(p: Product) {
+    const inCart = shop.cart.find((l) => l.id === p.id)?.qty ?? 0;
+    if (inCart >= p.qty) {
+      notify('No more stock available');
+      return;
+    }
+    shop.addToCart(p.id);
+  }
+
+  function changeQty(productId: number, delta: number) {
+    if (delta > 0) {
+      const line = shop.cartLines.find((l) => l.product.id === productId);
+      if (line && line.qty >= line.product.qty) {
+        notify('No more stock available');
+        return;
+      }
+    }
+    shop.changeCartQty(productId, delta);
+  }
+
+  // HTML updateDiscount(): clamp <=100 for %, <=subtotal for flat.
+  function onDiscountInput(e: ChangeEvent<HTMLInputElement>) {
+    const raw = Number(e.target.value);
+    const v =
+      shop.discountMode === '%'
+        ? Math.min(100, Math.max(0, Number.isFinite(raw) ? raw : 0))
+        : Math.min(shop.cartTotals.subtotal, Math.max(0, Number.isFinite(raw) ? raw : 0));
+    if (raw !== v) e.target.value = String(v);
+    shop.setCartDiscount(round(v), shop.discountMode);
+  }
+
+  function openPay(method: PaymentMethod) {
+    if (!shop.cartLines.length) return;
+    if (shop.cartLines.some((l) => l.qty > l.product.qty)) {
+      notify('Check stock before completing this sale.');
+      return;
+    }
+    if (method === 'Credit' && !shop.customer) {
+      notify('Select a customer before selling on credit.');
+      return;
+    }
+    setReceived(String(shop.cartTotals.total));
+    setPayError(null);
+    setPayMethod(method);
+  }
+
+  // --- local finishSale() (HTML, verbatim logic) --------------------------
+  function applyLocalSale(
+    method: PaymentMethod,
+    totals: CartTotals,
+    lines: typeof shop.cartLines,
+  ): Sale {
+    const id = (shop.sales[0]?.id ?? 10000) + 1;
+    const sale: Sale = {
+      id,
+      customer: shop.customer,
+      payment: method,
+      day: 0,
+      time: formatTime(new Date()),
+      items: lines.map((l) => ({
+        id: l.product.id,
+        qty: l.qty,
+        name: l.product.name,
+        price: l.price,
+        cost: l.product.cost,
+        category: l.product.category,
+      })),
+      total: totals.total,
+      tax: totals.tax,
+      discount: totals.discount,
+      status: method === 'Credit' ? 'Pending' : 'Paid',
+      newSale: true,
+    };
+    const products = shop.products.map((p) => {
+      const line = lines.find((l) => l.product.id === p.id);
+      return line ? { ...p, qty: p.qty - line.qty } : p;
     });
-    setCart({});
-    setCustomer('Walk-in Customer');
-    setMethod('Cash');
-    setCash(1000);
-    setSearch('');
-    setResultsOpen(false);
+    const contacts =
+      shop.customer === 0
+        ? shop.contacts
+        : shop.contacts.map((c) => {
+            if (c.id !== shop.customer) return c;
+            const next = {
+              ...c,
+              spent: round(c.spent + totals.total),
+              points: c.points + Math.floor(totals.total / 100),
+            };
+            if (sale.status === 'Pending') next.balance = round(c.balance + totals.total);
+            return next;
+          });
+    const events = [
+      {
+        icon: 'ShoppingCart',
+        color: 'mint',
+        title: 'Sale completed',
+        info: `#INV-${id} · ${money(totals.total, currency)}`,
+        go: 'sales',
+      },
+      ...shop.events,
+    ];
+    shop.setShop({
+      products,
+      contacts,
+      sales: [sale, ...shop.sales],
+      events,
+      read: false,
+      cart: [],
+      discount: 0,
+      discountMode: '%',
+      customer: 0,
+    });
+    return sale;
+  }
+
+  async function submitPay(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!payMethod) return;
+    const totals = shop.cartTotals;
+    const lines = shop.cartLines;
+    if (!lines.length) {
+      setPayError('The cart is empty.');
+      return;
+    }
+    if (lines.some((l) => l.qty > l.product.qty)) {
+      setPayError('Review the available stock first.');
+      return;
+    }
+    if (payMethod === 'Cash') {
+      const recv = Number(received);
+      if (!Number.isFinite(recv) || recv < totals.total) {
+        setPayError('Cash received must be at least the amount due.');
+        return;
+      }
+    }
+    if (payMethod === 'Credit' && !shop.customer) {
+      setPayError('Select a customer before selling on credit.');
+      return;
+    }
+    setPayBusy(true);
+    setPayError(null);
+    try {
+      let liveSale: ApiSale | null = null;
+      let liveError: string | null = null;
+      if (reachable) {
+        const apiItems: { product_id: string; quantity: number; discount_amount: number }[] = [];
+        let missing = false;
+        for (const l of lines) {
+          const pid = skuMap.get(l.product.sku);
+          if (!pid) {
+            missing = true;
+            break;
+          }
+          apiItems.push({ product_id: pid, quantity: l.qty, discount_amount: 0 });
+        }
+        if (missing) {
+          liveError = 'Some products have no live catalogue record — saved locally as a demo receipt.';
+        } else {
+          try {
+            let customer_id: string | undefined;
+            if (shop.customer) {
+              const c = shop.contactById(shop.customer);
+              if (c) {
+                const found = await customersApi.list({ q: c.name, page_size: 5 });
+                customer_id = found.items.find((x) => x.name === c.name)?.id;
+              }
+            }
+            // Backend payment methods: cash | card | bank | e-wallet |
+            // mobile. Wallet maps to e-wallet; Credit takes no payment.
+            const methodMap: Record<Exclude<PaymentMethod, 'Credit'>, 'cash' | 'card' | 'e-wallet'> = {
+              Cash: 'cash',
+              Card: 'card',
+              Wallet: 'e-wallet',
+            };
+            const payments =
+              payMethod === 'Credit'
+                ? []
+                : [
+                    {
+                      method: methodMap[payMethod],
+                      amount: totals.total,
+                      idempotency_key: newIdempotencyKey(),
+                    },
+                  ];
+            liveSale = await posApi.createSale({
+              customer_id,
+              items: apiItems,
+              discount_amount: totals.discount,
+              idempotency_key: newIdempotencyKey(),
+              payments,
+            });
+          } catch (err) {
+            liveError = err instanceof ApiError ? err.message : 'Live sale failed.';
+          }
+        }
+      }
+      const sale = applyLocalSale(payMethod, totals, lines);
+      const row = demoSaleRow(sale, (id) => shop.contactById(id)?.name ?? 'Walk-in customer');
+      if (liveSale) {
+        const balanceDue = toNum(liveSale.balance_due);
+        row.invoiceLabel = liveSale.receipt_number ?? row.invoiceLabel;
+        row.live = true;
+        row.apiId = liveSale.id;
+        row.receiptNumber = liveSale.receipt_number ?? undefined;
+        row.balanceDue = balanceDue;
+        row.status =
+          liveSale.status === 'completed' ? (balanceDue > 0 ? 'Pending' : 'Paid') : 'Pending';
+      }
+      setPayMethod(null);
+      setInvoice({
+        row,
+        success: true,
+        live: liveSale !== null,
+        apiId: liveSale?.id,
+        balanceDue: liveSale ? toNum(liveSale.balance_due) : undefined,
+        note: liveSale
+          ? `Live sale recorded on the backend · Receipt ${liveSale.receipt_number ?? liveSale.id.slice(0, 8).toUpperCase()}`
+          : (liveError ?? 'Demo receipt — no live sale was recorded.'),
+      });
+    } finally {
+      setPayBusy(false);
+    }
+  }
+
+  // --- invoice settle (HTML `settle` + live payment) -----------------------
+  async function settleInvoice(row: SaleRow) {
+    if (!invoice) return;
+    setSettleError(null);
+    if (invoice.live && invoice.apiId) {
+      setSettleBusy(true);
+      try {
+        const due = invoice.balanceDue ?? toNum((await posApi.getSale(invoice.apiId)).balance_due);
+        if (due > 0) {
+          await posApi.salePayment(invoice.apiId, {
+            method: 'cash',
+            amount: due,
+            idempotency_key: newIdempotencyKey(),
+          });
+        }
+        if (row.demoId !== undefined) settleDemoSaleInShop(shop, row.demoId);
+        setInvoice({ ...invoice, row: { ...row, status: 'Paid', payment: 'Cash' } });
+        notify('Cash payment recorded');
+      } catch (err) {
+        setSettleError(err instanceof ApiError ? err.message : 'Payment failed. Try again.');
+      } finally {
+        setSettleBusy(false);
+      }
+      return;
+    }
+    if (row.demoId !== undefined && settleDemoSaleInShop(shop, row.demoId)) {
+      setInvoice({ ...invoice, row: { ...row, status: 'Paid', payment: 'Cash' } });
+      notify('Cash payment recorded');
+    }
+  }
+
+  // --- new customer (HTML contactEditor, new Customer) ----------------------
+  async function submitNewCustomer(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const name = ncName.trim();
+    if (!name) {
+      setNcError('Please enter the customer name.');
+      return;
+    }
+    if (!ncPhone.trim()) {
+      setNcError('Please enter the phone number.');
+      return;
+    }
+    if (!ncEmail.trim()) {
+      setNcError('Please enter the email address.');
+      return;
+    }
+    setNcBusy(true);
+    setNcError(null);
+    try {
+      let createdLive = false;
+      if (reachable) {
+        try {
+          await customersApi.create({ name, phone: ncPhone.trim(), email: ncEmail.trim() });
+          createdLive = true;
+        } catch {
+          // Fall through to local-only; the sale-time lookup just won't
+          // find a live record for this customer.
+        }
+      }
+      const id = Math.max(...shop.contacts.map((c) => c.id), 0) + 1;
+      const contact: Contact = {
+        id,
+        name,
+        kind: 'Customer',
+        phone: ncPhone.trim(),
+        email: ncEmail.trim(),
+        points: 0,
+        balance: Number(ncBalance) || 0,
+        spent: 0,
+      };
+      const events = [
+        { icon: 'UserRound', color: 'cyan', title: 'Customer added', info: name, go: 'contacts' },
+        ...shop.events,
+      ];
+      shop.setShop({ contacts: [contact, ...shop.contacts], customer: id, events, read: false });
+      setNewCustomerOpen(false);
+      setNcName('');
+      setNcPhone('');
+      setNcEmail('');
+      setNcBalance('');
+      notify(createdLive ? 'Customer added' : 'Customer added locally (demo)');
+    } finally {
+      setNcBusy(false);
+    }
   }
 
   return (
-    <div className="view active" id="view-pos">
-      {demoMode && (
-        <p className="hint" style={{ margin: '0 0 12px' }}>
-          Demo data — prices and stock are prototype data, not live backend data.
+    <div>
+      <div className="heading">
+        <div>
+          <h1>Point of Sale</h1>
+        </div>
+        <div className="actions">
+          <button type="button" className="btn" onClick={() => setHeldOpen(true)}>
+            <Icon name="PauseCircle" size={17} />
+            Held carts{shop.held.length ? ` (${shop.held.length})` : ''}
+          </button>
+          <label className="select">
+            <Icon name="ChevronDown" size={15} />
+            <select
+              value={shop.priceTier}
+              onChange={(e) => shop.setPriceTier(e.target.value as PriceTier)}
+              aria-label="Pricing tier"
+            >
+              <option value="price">Retail pricing</option>
+              <option value="trade">Wholesale pricing</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      {reachable === false ? (
+        <p className="note">Backend unreachable — sales are saved locally as demo receipts.</p>
+      ) : reachable ? (
+        <p className="note">
+          <span className="pill mint">Live backend</span> Sales are recorded on the live backend when
+          possible.
         </p>
-      )}
-      <div className="po-grid">
-        <div className="po-left">
-          <div className="po-card po-billcard">
-            <div className="po-billtop">
-              <div className="po-billleft">
-                <span className="po-billno" id="posBillTitle">
-                  Bill #{billNo}
-                </span>
-                <span className="po-custwrap">
-                  <button
-                    type="button"
-                    className="po-custpill"
-                    id="posCustBtn"
-                    aria-haspopup="true"
-                    aria-expanded={custMenuOpen}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setCustMenuOpen((v) => !v);
-                    }}
-                  >
-                    {customer} ⌄
-                  </button>
-                  {custMenuOpen && (
-                    <>
-                      <span
-                        aria-hidden="true"
-                        style={{ position: 'fixed', inset: 0, zIndex: 1 }}
-                        onClick={() => setCustMenuOpen(false)}
-                      />
-                      <span className="po-custmenu open" id="posCustMenu" role="menu">
-                        {POS_CUSTOMERS.map((name) => (
-                          <button
-                            key={name}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setCustomer(name);
-                              setCustMenuOpen(false);
-                            }}
-                          >
-                            {name}
-                          </button>
-                        ))}
-                      </span>
-                    </>
-                  )}
-                </span>
-                <span className="po-scanpill">● Scanner Offline</span>
-              </div>
-              <button type="button" className="po-clear" id="posClearBtn" onClick={handleClear}>
-                Clear Bill
-              </button>
-            </div>
-            <div className="po-searchrow">
+      ) : null}
+
+      <div className="pos-layout">
+        <section className="panel pos-browser">
+          <div className="toolbar">
+            <label className="searchbox">
+              <Icon name="Search" size={17} />
               <input
-                type="search"
-                className="po-search"
-                id="posSearch"
-                ref={searchRef}
-                placeholder="Search name, SKU, or barcode..."
-                autoComplete="off"
-                aria-label="Search name, SKU, or barcode"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setResultsOpen(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter') return;
-                  e.preventDefault();
-                  if (searchHits.length === 0) return;
-                  addToCart(searchHits[0].key);
-                  setSearch('');
-                  setResultsOpen(false);
-                }}
-                onFocus={() => setResultsOpen(true)}
+                aria-label="Search by name or SKU"
+                placeholder="Search by name or SKU"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
               />
-              <button type="button" className="po-scanbtn" id="posScanBtn" onClick={handleScan}>
-                Scan
-              </button>
-              {resultsOpen && search.trim() !== '' && (
-                <div className="po-results open" id="posResults">
-                  {searchHits.length === 0 ? (
-                    <div className="po-noresult">No product matches “{search.trim()}”.</div>
-                  ) : (
-                    searchHits.slice(0, 6).map((p) => (
-                      <button
-                        key={p.key}
-                        type="button"
-                        className="po-result"
-                        onClick={() => {
-                          addToCart(p.key);
-                          setSearch('');
-                          setResultsOpen(false);
-                        }}
-                      >
-                        <span>
-                          <b>{p.name}</b> <span>· {p.sku}</span>
-                        </span>
-                        <span className="po-result-price">{rs0(p.price)}</span>
-                      </button>
-                    ))
-                  )}
-                </div>
-              )}
+              {query ? (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="Clear search"
+                  aria-label="Clear search"
+                  onClick={() => setQuery('')}
+                >
+                  <Icon name="X" size={18} />
+                </button>
+              ) : null}
+            </label>
+            <span className="pill gold">Scanner Offline</span>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => notify('Barcode scanner is offline. Search by name or SKU instead.')}
+            >
+              <Icon name="Search" size={16} />
+              Scan
+            </button>
+          </div>
+          <div className="categories-strip">
+            <div className="segment tabs">
+              {['All', ...shop.categories].map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-pressed={category === c}
+                  className={category === c ? 'selected' : ''}
+                  onClick={() => setCategory(c)}
+                >
+                  {c}
+                </button>
+              ))}
             </div>
           </div>
-
-          <div className="po-quick" role="group" aria-label="Quick add popular products">
-            {QUICK_ADD.map((key) => {
-              const p = products.find((prod) => prod.key === key);
-              if (!p) return null;
-              return (
-                <button key={key} type="button" className="po-chip" onClick={() => addToCart(key)}>
-                  + {p.name} · {rs0(p.price)}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="po-card po-cartcard">
-            <table className="po-table">
-              <colgroup>
-                <col />
-                <col style={{ width: 96 }} />
-                <col style={{ width: 124 }} />
-                <col style={{ width: 100 }} />
-                <col style={{ width: 56 }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Price</th>
-                  <th>Qty</th>
-                  <th className="num">Total</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody id="posLines">
-                {cartLines.map(({ product, qty }) => (
-                  <tr key={product.key}>
-                    <td>
-                      <span className="po-itemname">{product.name}</span>
-                    </td>
-                    <td>{rs0(product.price)}</td>
-                    <td>
-                      <span className="po-stepper">
-                        <button
-                          type="button"
-                          aria-label={`One less ${product.name}`}
-                          onClick={() => changeQty(product.key, -1)}
-                        >
-                          −
-                        </button>
-                        <b>{qty}</b>
-                        <button
-                          type="button"
-                          aria-label={`One more ${product.name}`}
-                          onClick={() => changeQty(product.key, 1)}
-                        >
-                          +
-                        </button>
+          <div className="product-list">
+            {items.length ? (
+              items.map((p) => {
+                const inCart = shop.cart.find((l) => l.id === p.id)?.qty ?? 0;
+                const color = categoryColor(p.category, shop.categories);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`product-tile ${color}`}
+                    disabled={p.qty <= inCart}
+                    onClick={() => addProduct(p)}
+                  >
+                    <b>{p.name}</b>
+                    <span className="product-cap">
+                      <Dot color={color} />
+                      <small className={p.qty <= p.min ? 'warn' : ''}>
+                        {p.qty ? `${p.qty - inCart} left` : 'Out of stock'}
+                      </small>
+                    </span>
+                    <span className="tile-bottom">
+                      <strong>{money(shop.priceTier === 'trade' ? p.trade : p.price, currency)}</strong>
+                      <span>
+                        <Icon name="Plus" size={16} />
                       </span>
-                    </td>
-                    <td className="num">
-                      <span className="po-linetotal">{rs0(qty * product.price)}</span>
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="po-remove"
-                        aria-label={`Remove ${product.name}`}
-                        onClick={() => removeLine(product.key)}
-                      >
-                        ✕
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {isEmpty && (
-              <div className="po-empty" id="posEmpty">
-                Cart is empty
-              </div>
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <EmptyState title="No products found" detail="Search for another product or category." />
             )}
           </div>
-        </div>
+        </section>
 
-        <div className="po-card po-paycard">
-          <div>
-            <div className="po-payseg" role="group" aria-label="Payment method">
-              {(['Cash', 'Card', 'Digital'] as PayMethod[]).map((m) => (
+        <section className="panel cart">
+          <PanelHead
+            title={
+              <>
+                Current sale <small className="muted">({totalItems})</small>
+              </>
+            }
+            actions={
+              any ? (
+                <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Hold this cart"
+                    aria-label="Hold this cart"
+                    onClick={() => {
+                      shop.holdCart();
+                      notify('Cart held');
+                    }}
+                  >
+                    <Icon name="Pause" size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Clear this cart"
+                    aria-label="Clear this cart"
+                    onClick={() => shop.clearCart()}
+                  >
+                    <Icon name="Trash2" size={18} />
+                  </button>
+                </>
+              ) : undefined
+            }
+          />
+          <div className="cart-person">
+            <Icon name="UserRound" size={17} />
+            <label className="select">
+              <Icon name="ChevronDown" size={15} />
+              <select
+                value={shop.customer}
+                onChange={(e) => shop.setCartCustomer(Number(e.target.value))}
+                aria-label="Select customer"
+              >
+                <option value={0}>Walk-in customer</option>
+                {shop.contacts
+                  .filter((c) => c.kind === 'Customer')
+                  .map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="icon-btn"
+              title="New customer"
+              aria-label="New customer"
+              onClick={() => setNewCustomerOpen(true)}
+            >
+              <Icon name="UserPlus" size={18} />
+            </button>
+          </div>
+          <div className="cart-lines">
+            {any ? (
+              shop.cartLines.map((l) => (
+                <div key={l.product.id} className="cart-line">
+                  <div>
+                    <b>{l.product.name}</b>
+                    <small>{money(l.price, currency)} each</small>
+                  </div>
+                  <span className="qty">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={`Decrease ${l.product.name}`}
+                      aria-label={`Decrease ${l.product.name}`}
+                      onClick={() => changeQty(l.product.id, -1)}
+                    >
+                      <Icon name="Minus" size={18} />
+                    </button>
+                    {l.qty}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title={`Increase ${l.product.name}`}
+                      aria-label={`Increase ${l.product.name}`}
+                      onClick={() => changeQty(l.product.id, 1)}
+                    >
+                      <Icon name="Plus" size={18} />
+                    </button>
+                  </span>
+                  <strong>{money(l.lineTotal, currency)}</strong>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={`Remove ${l.product.name}`}
+                    aria-label={`Remove ${l.product.name}`}
+                    onClick={() => shop.removeFromCart(l.product.id)}
+                  >
+                    <Icon name="X" size={18} />
+                  </button>
+                </div>
+              ))
+            ) : (
+              <EmptyState title="Select a product to start" detail="" icon="ShoppingCart" />
+            )}
+          </div>
+          <div className="cart-bottom">
+            <div className="discount-field">
+              <label htmlFor="discountInput">Discount</label>
+              <input
+                type="number"
+                id="discountInput"
+                key={`${shop.discountMode}-${shop.cartLines.length === 0}`}
+                defaultValue={shop.discount}
+                min="0"
+                step="0.01"
+                onChange={onDiscountInput}
+              />
+              <div className="segment">
+                <button
+                  type="button"
+                  aria-pressed={shop.discountMode === '%'}
+                  className={shop.discountMode === '%' ? 'selected' : ''}
+                  onClick={() => shop.setCartDiscount(0, '%')}
+                >
+                  %
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={shop.discountMode === 'flat'}
+                  className={shop.discountMode === 'flat' ? 'selected' : ''}
+                  onClick={() => shop.setCartDiscount(0, 'flat')}
+                >
+                  {currency}
+                </button>
+              </div>
+            </div>
+            <div id="cartCosts">
+              <BillRow k="Subtotal" v={money(shop.cartTotals.subtotal, currency)} />
+              {shop.cartTotals.discount ? (
+                <BillRow
+                  k="Discount"
+                  v={`− ${money(shop.cartTotals.discount, currency)}`}
+                  className="discount"
+                />
+              ) : null}
+              {shop.store.tax ? (
+                <BillRow
+                  k={`Tax (${num(shop.store.tax, 2)}%)`}
+                  v={money(shop.cartTotals.tax, currency)}
+                />
+              ) : null}
+              <BillRow k="Total" v={money(shop.cartTotals.total, currency)} className="total" />
+            </div>
+            <div className="pay-grid">
+              {PAY_METHODS.map((m) => (
                 <button
                   key={m}
                   type="button"
-                  className={method === m ? 'active' : ''}
-                  onClick={() => setMethod(m)}
+                  className={`btn ${m === 'Cash' ? 'primary' : ''}`}
+                  disabled={!any}
+                  onClick={() => openPay(m)}
                 >
+                  <Icon name={paymentIconName(m)} size={17} />
                   {m}
                 </button>
               ))}
             </div>
-            {method === 'Cash' && (
-              <div id="posCashBlock">
-                <label className="po-cashlabel" htmlFor="posCash">
-                  Cash Received
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  className="po-cashinput"
-                  id="posCash"
-                  ref={cashRef}
-                  aria-label="Cash received"
-                  value={cashFocused ? cashInput.replace(/rs\.?\s*/i, '').replace(/,/g, '') : cashInput}
-                  onChange={(e) => setCashInput(e.target.value)}
-                  onFocus={(e) => {
-                    setCashFocused(true);
-                    const v = parseCash(e.target.value);
-                    setCashInput(v ? String(v) : '');
-                    e.target.select();
-                  }}
-                  onBlur={(e) => {
-                    setCashFocused(false);
-                    setCashInput(rs0(parseCash(e.target.value)));
-                  }}
-                />
-                <div className="po-quickcash">
-                  <button type="button" className="po-qc" onClick={() => setCash(total)}>
-                    Exact
-                  </button>
-                  <button type="button" className="po-qc" onClick={() => setCash(1000)}>
-                    Rs. 1,000
-                  </button>
-                  <button type="button" className="po-qc" onClick={() => setCash(2000)}>
-                    Rs. 2,000
-                  </button>
-                  <button type="button" className="po-qc" onClick={() => setCash(5000)}>
-                    Rs. 5,000
-                  </button>
-                </div>
-              </div>
-            )}
-            <div className="po-summary">
-              <div className="po-srow">
-                <span>Subtotal</span>
-                <b id="posSubtotal">{rs2(subtotal)}</b>
-              </div>
-              <div className="po-srow">
-                <span>Discount</span>
-                <b id="posDiscount">{rs2(0)}</b>
-              </div>
-              <div className="po-srow">
-                <span>GST (5%)</span>
-                <b id="posGst">{rs2(gst)}</b>
-              </div>
-              <div className="po-divider" />
-              <div className="po-totalrow">
-                <span>Total</span>
-                <span id="posGrand">{rs2(total)}</span>
-              </div>
-              {method === 'Cash' && (
-                <div className={`po-change${isShort ? ' short' : ''}`} id="posChangeBox">
-                  <span id="posChangeLabel">{isShort ? 'Short:' : 'Change Due:'}</span>
-                  <span id="posChange">
-                    {isEmpty ? rs2(0) : isShort ? rs2(total - cash) : rs2(cash - total)}
-                  </span>
-                </div>
-              )}
-            </div>
           </div>
-          <button
-            type="button"
-            className="po-confirm"
-            id="posConfirmBtn"
-            disabled={confirmDisabled}
-            onClick={handleConfirm}
-          >
-            {saving ? 'Saving…' : 'Confirm Sale ✓'}
-          </button>
-        </div>
+        </section>
       </div>
 
-      <SalesReceiptModal sale={receipt} onClose={() => setReceipt(null)} />
+      {/* Held carts — the HTML's `holds` modal. */}
+      <Modal
+        open={heldOpen}
+        title="Held carts"
+        sub={any ? 'Resuming a cart will put the current sale on hold.' : ''}
+        icon="PauseCircle"
+        className="small-modal"
+        onClose={() => setHeldOpen(false)}
+      >
+        {shop.held.length ? (
+          shop.held.map((h, i) => (
+            <button
+              key={i}
+              type="button"
+              className="menu-item"
+              onClick={() => {
+                shop.resumeHeldCart(i);
+                setHeldOpen(false);
+                notify('Cart resumed');
+              }}
+            >
+              <Icon name="ShoppingCart" size={17} />
+              {shop.contactById(h.customer)?.name ?? 'Walk-in customer'}
+              <small>{h.cart.reduce((n, r) => n + r.qty, 0)} items · Resume</small>
+            </button>
+          ))
+        ) : (
+          <EmptyState
+            title="No held carts"
+            detail="Use the pause button on a sale to hold it."
+            icon="ShoppingCart"
+          />
+        )}
+      </Modal>
+
+      {/* New customer — the HTML's contactEditor('Customer') for new contacts. */}
+      <Modal
+        open={newCustomerOpen}
+        title="Add customer"
+        icon="UserPlus"
+        onClose={() => setNewCustomerOpen(false)}
+      >
+        <form onSubmit={submitNewCustomer}>
+          <label className="field">
+            <span>Name</span>
+            <input
+              name="name"
+              type="text"
+              value={ncName}
+              onChange={(e) => setNcName(e.target.value)}
+              required
+              maxLength={55}
+              autoFocus
+            />
+          </label>
+          <label className="field">
+            <span>Phone</span>
+            <input
+              name="phone"
+              type="tel"
+              value={ncPhone}
+              onChange={(e) => setNcPhone(e.target.value)}
+              required
+              maxLength={25}
+            />
+          </label>
+          <label className="field">
+            <span>Email</span>
+            <input
+              name="email"
+              type="email"
+              value={ncEmail}
+              onChange={(e) => setNcEmail(e.target.value)}
+              required
+              maxLength={80}
+            />
+          </label>
+          <label className="field">
+            <span>Opening balance</span>
+            <input
+              name="balance"
+              type="number"
+              value={ncBalance}
+              onChange={(e) => setNcBalance(e.target.value)}
+              min="0"
+              step="0.01"
+            />
+          </label>
+          {ncError ? (
+            <div className="form-error" role="alert">
+              {ncError}
+            </div>
+          ) : (
+            <div className="form-error" />
+          )}
+          <div className="form-actions">
+            <button type="button" className="btn" onClick={() => setNewCustomerOpen(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn primary" disabled={ncBusy}>
+              {ncBusy ? 'Adding…' : 'Add customer'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Payment confirmation — the HTML's payModal(). */}
+      <Modal
+        open={payMethod !== null}
+        title={
+          payMethod === 'Credit'
+            ? 'Record credit sale'
+            : payMethod
+              ? `Confirm ${payMethod.toLowerCase()} payment`
+              : 'Confirm payment'
+        }
+        sub={`Invoice #INV-${nextInvoiceId}`}
+        icon={paymentIconName(payMethod ?? 'Cash')}
+        className="small-modal"
+        onClose={() => setPayMethod(null)}
+      >
+        {payMethod ? (
+          <form onSubmit={submitPay}>
+            <div className="checkout-total">
+              <small>Amount due</small>
+              <b>{money(shop.cartTotals.total, currency)}</b>
+            </div>
+            <BillRow
+              k="Customer"
+              v={shop.contactById(shop.customer)?.name ?? 'Walk-in customer'}
+            />
+            <BillRow k="Payment method" v={payMethod} />
+            {payMethod === 'Cash' ? (
+              <>
+                <label className="field">
+                  <span>Cash received</span>
+                  <input
+                    name="received"
+                    type="number"
+                    value={received}
+                    onChange={(e) => setReceived(e.target.value)}
+                    min={shop.cartTotals.total}
+                    step="0.01"
+                    required
+                    autoFocus
+                  />
+                </label>
+                <div id="change">
+                  <BillRow
+                    k="Change due"
+                    v={money(Math.max(0, Number(received || 0) - shop.cartTotals.total), currency)}
+                  />
+                </div>
+              </>
+            ) : null}
+            <p className="note">
+              {reachable
+                ? 'This will record a live sale on the backend.'
+                : 'Demo payment only. No charge will be made.'}
+            </p>
+            {payError ? (
+              <div className="form-error" role="alert">
+                {payError}
+              </div>
+            ) : (
+              <div className="form-error" />
+            )}
+            <div className="form-actions">
+              <button type="button" className="btn" onClick={() => setPayMethod(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn primary" disabled={payBusy}>
+                {payBusy ? 'Recording…' : 'Complete sale'}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      <InvoiceModal
+        open={invoice !== null}
+        row={invoice?.row ?? null}
+        success={invoice?.success ?? false}
+        currency={currency}
+        storeName={shop.store.name}
+        storeAddress={shop.store.address}
+        banner={invoice?.note}
+        onClose={() => {
+          setInvoice(null);
+          setSettleError(null);
+        }}
+        onSettle={settleInvoice}
+        settleBusy={settleBusy}
+        settleError={settleError}
+      />
     </div>
   );
 }
+
+export default PosPage;

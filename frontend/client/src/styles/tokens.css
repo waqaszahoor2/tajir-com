@@ -1,11 +1,16 @@
-/* Design tokens — extracted verbatim from FYP-polished-v18.html (:root).
-   Source of truth: /home/hatch/workspace/your_files/smart-tajir-polished/FYP-polished-v18.html
-   NOTE: v18 uses the Forest Green v2 / slate palette below, NOT the master-prompt
-   palette (#174C35 / #368653 / #F5F7F0). Values are preserved exactly as in v18;
-   do not "correct" them to the master palette without a design decision. */
-:root{
---petrol:#0F172A;--teal:#059669;--teal-dark:#047857;--mint:#ECFDF5;--mint2:#ECFDF5;
---ink:#0F172A;--secondary:#475569;--muted:#64748B;--border:#E2E8F0;--border2:#E2E8F0;
---amber:#92400E;--amber-bg:#FFFBEB;--red:#DC2626;--red-bg:#FEF2F2;--canvas:#F1F5F9;--page:#F8FAFC;
---radius:10px;--radius-card:12px;
+/* SMART TAJIR design tokens — ported verbatim from the dark-theme HTML
+   (index.html <style id="tajir-theme"> :root, lines ~31-32).
+   Dark theme: base #070b17, panel #10182c, cyan #27def9 accent.
+   This is NOT the v18 forest-green light theme. */
+:root{color-scheme:dark;--base:#070b17;--bg:#0e1528;--panel:#10182c;--fg:#f3f6ff;--muted:#9daac4;--soft:#8292b1;--line:rgba(176,198,255,.13);--line2:rgba(176,198,255,.085);--cyan:#27def9;--violet:#9c78ff;--gold:#ffb74e;--mint:#2cdeab;--pink:#ee75b3;--red:#ff7289;--side:230px;--pad:29px;--gap:18px;--radius:17px;--bar:70px;font-family:Tajir,Inter,Arial,sans-serif;font-synthesis:none;-webkit-font-smoothing:antialiased;font-size:16px}
+
+/* Chart hues (JS `hues` in the HTML, line 1178) — distinct from the CSS vars. */
+:root {
+  --hue-cyan: #24dcfc;
+  --hue-violet: #9771ff;
+  --hue-mint: #28e4aa;
+  --hue-gold: #ffb54c;
+  --hue-pink: #f473ba;
+  --hue-red: #ff7086;
+  --hue-blue: #5595ff;
 }

@@ -1,119 +1,228 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+// Auth context — cookie-session auth against the real backend, with a
+// labelled DEMO fallback when the backend is unreachable.
+//
+// Real flow (API_INVENTORY.md §2.2):
+//   POST /api/v1/auth/login {username, password} -> {csrf_token} + cookies,
+//   then GET /api/v1/auth/me -> {id, username, status, roles}.
+//   Logout: POST /api/v1/auth/logout (CSRF header). Session TTL is 12 h by
+//   default with NO refresh/sliding expiry — after expiry the user must log
+//   in again; a 401 from any API call surfaces here as sessionExpired and
+//   the app shows the sign-in modal with a message.
+//
+// Demo mode: when the backend is unreachable (network error on login), any
+// non-empty username/password signs in LOCALLY, labelled DEMO, stored in
+// sessionStorage only (never localStorage — demo auth must not persist
+// across browser restarts, and must never be mistaken for a real session).
+// The HTML's authModal accepted any credentials with no check at all; this
+// keeps that behaviour but only as an explicit, labelled fallback.
+//
+// Roles: Owner / Manager / Accountant / Employee — the backend's ONLY four
+// roles (API_INVENTORY.md §2.5). There is NO Cashier role in the backend.
+// (The HTML seed's staff list uses 'Cashier'; that is demo-only data.)
+
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError, authApi, isApiAvailable } from '../services/api';
-import type { User } from '../types';
+import type { ApiUser } from '../types';
+import { ApiError, authApi } from '../services/api';
+
+export interface DemoUser {
+  username: string;
+  roles: string[];
+  demo: true;
+}
+
+export type AuthUser = ApiUser | DemoUser;
+
+const DEMO_SESSION_KEY = 'smart-tajir.demo-session';
 
 interface AuthContextValue {
-  user: User | null;
-  /** True while the initial /auth/me check is running. */
-  loading: boolean;
-  /** True when the app is running against demo data (backend unreachable). */
+  user: AuthUser | null;
+  /** True when signed in via the local demo fallback (backend unreachable). */
   demoMode: boolean;
-  login: (username: string, password: string) => Promise<void>;
+  loading: boolean;
+  /** Last login error message, if any. */
+  loginError: string | null;
+  /** Set when a 401 says the session expired; the UI shows sign-in again. */
+  sessionExpired: boolean;
+  login: (username: string, password: string) => Promise<boolean>;
+  setupOwner: (username: string, password: string) => Promise<boolean>;
   logout: () => Promise<void>;
+  /** Mark the session expired (called when an API call returns 401). */
+  handleUnauthorized: (message?: string) => void;
+  clearLoginError: () => void;
+  /** Auth modal state (auth is a modal over the welcome page, not a route). */
+  authModalOpen: boolean;
+  authModalMode: 'in' | 'up';
+  openAuthModal: (mode?: 'in' | 'up') => void;
+  closeAuthModal: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/**
- * Auth state. Real flow: POST /auth/login (session cookie), GET /auth/me on
- * load, POST /auth/logout.
- *
- * DEMO-LOGIN FALLBACK (clearly labelled): when the backend is unreachable
- * (`isApiAvailable` false), signing in with any non-empty username/password
- * signs the user in locally as a DEMO user so the prototype can be explored
- * offline. Demo logins are stored only in sessionStorage and never touch the
- * API. The UI must show demo mode whenever `demoMode` is true.
- */
-const DEMO_USER_KEY = 'smartTajirDemoUser';
-
-function readDemoUser(): User | null {
+function readDemoSession(): DemoUser | null {
   try {
-    const raw = sessionStorage.getItem(DEMO_USER_KEY);
-    return raw ? (JSON.parse(raw) as User) : null;
+    const raw = sessionStorage.getItem(DEMO_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DemoUser;
+    return parsed && parsed.demo ? parsed : null;
   } catch {
     return null;
   }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [demoMode, setDemoMode] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'in' | 'up'>('in');
 
+  // Restore the session on load: real session via GET /auth/me; if that
+  // fails with a network error, fall back to a stored demo session.
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      const available = await isApiAvailable();
-      if (cancelled) return;
-      setDemoMode(!available);
-      if (!available) {
-        // Offline prototype: restore a demo session if one exists.
-        setUser(readDemoUser());
+    authApi
+      .me()
+      .then((me) => {
+        if (cancelled) return;
+        setUser(me);
+        setDemoMode(false);
         setLoading(false);
-        return;
-      }
-      try {
-        const me = await authApi.me();
-        if (!cancelled) setUser(me);
-      } catch (err) {
-        // 401 = simply not signed in; anything else also means "not signed in"
-        // here — the login screen will surface API errors on submit.
-        if (!(err instanceof ApiError && err.status === 401)) {
-          // Backend answered but /me failed: stay signed-out, not demo mode.
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 0) {
+          const demo = readDemoSession();
+          if (demo) {
+            setUser(demo);
+            setDemoMode(true);
+          }
         }
-        if (!cancelled) setUser(null);
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
+        // 401 = not logged in; anything else = backend unreachable. Either
+        // way the app opens in demo/unauthenticated state.
+        setLoading(false);
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const available = await isApiAvailable();
-    setDemoMode(!available);
-    if (!available) {
-      // DEMO LOGIN — offline prototype only, no server involved.
-      if (!username.trim() || !password) {
-        throw new Error('Enter your email or username and password.');
-      }
-      const demoUser: User = { username: username.trim(), name: username.trim(), role: 'owner' };
-      try {
-        sessionStorage.setItem(DEMO_USER_KEY, JSON.stringify(demoUser));
-      } catch {
-        // Ignore storage failures.
-      }
-      setUser(demoUser);
-      return;
+  const login = useCallback(async (username: string, password: string): Promise<boolean> => {
+    setLoginError(null);
+    setSessionExpired(false);
+    const name = username.trim();
+    if (!name || !password) {
+      setLoginError('Enter a username and password.');
+      return false;
     }
-    const me = await authApi.login({ username: username.trim(), password });
-    setUser(me);
+    try {
+      await authApi.login(name, password);
+      const me = await authApi.me();
+      setUser(me);
+      setDemoMode(false);
+      sessionStorage.removeItem(DEMO_SESSION_KEY);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 0) {
+        // Backend unreachable — demo fallback, explicitly labelled.
+        const demo: DemoUser = { username: name, roles: ['Owner'], demo: true };
+        sessionStorage.setItem(DEMO_SESSION_KEY, JSON.stringify(demo));
+        setUser(demo);
+        setDemoMode(true);
+        return true;
+      }
+      if (err instanceof ApiError && err.status === 429) {
+        setLoginError('Too many failed attempts. Try again in 15 minutes.');
+      } else {
+        setLoginError('Invalid username or password.');
+      }
+      return false;
+    }
   }, []);
+
+  const setupOwner = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      setLoginError(null);
+      const name = username.trim();
+      if (!name || password.length < 12) {
+        setLoginError('Owner password must be at least 12 characters.');
+        return false;
+      }
+      try {
+        await authApi.setupOwner(name, password);
+        const me = await authApi.me();
+        setUser(me);
+        setDemoMode(false);
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 0) {
+          setLoginError('Backend unreachable — owner setup needs the API server.');
+        } else if (err instanceof ApiError && err.code === 'OWNER_ALREADY_CONFIGURED') {
+          setLoginError('An owner already exists. Sign in instead.');
+        } else if (err instanceof ApiError) {
+          setLoginError(err.message);
+        } else {
+          setLoginError('Owner setup failed.');
+        }
+        return false;
+      }
+    },
+    [],
+  );
 
   const logout = useCallback(async () => {
     try {
-      sessionStorage.removeItem(DEMO_USER_KEY);
+      if (!demoMode) await authApi.logout();
     } catch {
-      // Ignore.
+      // Logout failing (e.g. session already expired) still signs out locally.
     }
-    if (!demoMode) {
-      try {
-        await authApi.logout();
-      } catch {
-        // Log out locally even if the server call fails.
-      }
-    }
+    sessionStorage.removeItem(DEMO_SESSION_KEY);
     setUser(null);
+    setDemoMode(false);
+    setSessionExpired(false);
   }, [demoMode]);
 
-  const value = useMemo(
-    () => ({ user, loading, demoMode, login, logout }),
-    [user, loading, demoMode, login, logout],
+  const handleUnauthorized = useCallback((message?: string) => {
+    setUser(null);
+    setDemoMode(false);
+    sessionStorage.removeItem(DEMO_SESSION_KEY);
+    setSessionExpired(true);
+    setLoginError(message ?? 'Your session expired. Sign in again.');
+    setAuthModalOpen(true);
+    setAuthModalMode('in');
+  }, []);
+
+  const openAuthModal = useCallback((mode: 'in' | 'up' = 'in') => {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+  }, []);
+  const closeAuthModal = useCallback(() => setAuthModalOpen(false), []);
+  const clearLoginError = useCallback(() => setLoginError(null), []);
+
+  return (
+    <AuthContext.Provider
+      value={{
+        user,
+        demoMode,
+        loading,
+        loginError,
+        sessionExpired,
+        login,
+        setupOwner,
+        logout,
+        handleUnauthorized,
+        clearLoginError,
+        authModalOpen,
+        authModalMode,
+        openAuthModal,
+        closeAuthModal,
+      }}
+    >
+      {children}
+    </AuthContext.Provider>
   );
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth(): AuthContextValue {

@@ -3,12 +3,13 @@ node_modules/
 
 # build output
 dist/
+dist-ssr/
 
-# env (never commit real keys; .env.example is the template)
+# env (never commit real values; see .env.example)
 .env
 .env.local
 .env.*.local
 
-# editor / OS
+# logs / editor
+*.log
 .DS_Store
-*.local

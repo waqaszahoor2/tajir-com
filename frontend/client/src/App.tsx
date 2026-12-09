@@ -1,63 +1,66 @@
-import { Navigate, Route, Routes } from 'react-router-dom';
-import MainLayout from './layouts/MainLayout';
-import { useAuth } from './hooks/useAuth';
-import LoginPage from './pages/LoginPage';
-import DashboardPage from './pages/DashboardPage';
-import ProductsPage from './pages/ProductsPage';
-import CategoriesPage from './pages/CategoriesPage';
-import InventoryPage from './pages/InventoryPage';
-import PurchasesPage from './pages/PurchasesPage';
-import SalesPage from './pages/SalesPage';
-import PosPage from './pages/PosPage';
-import CustomersPage from './pages/CustomersPage';
-import ExpensesPage from './pages/ExpensesPage';
-import ReportsPage from './pages/ReportsPage';
-import EmployeesPage from './pages/EmployeesPage';
-import BackupPage from './pages/BackupPage';
-import SettingsPage from './pages/SettingsPage';
-import type { ReactNode } from 'react';
+// App — HashRouter with routes for all 11 pages, matching the HTML's
+// `pages` map (route keys: dashboard, pos, sales, inventory, products,
+// purchases, analytics, contacts, assistant, settings, welcome).
+//
+// The HTML used hash routes (#dashboard, #pos, ...). React Router's
+// HashRouter produces #/dashboard-style URLs; the route KEYS are preserved.
+// /login is NOT a separate route in this HTML — auth is a modal over the
+// welcome page (see components/AuthModal.tsx, rendered here at App level so
+// it can overlay any page).
+//
+// Page components are imported from src/pages/ and are created by the page
+// workers. The build/typecheck will fail on the missing page modules until
+// they exist — that is expected; see README.md.
 
-/**
- * Router (BrowserRouter with SPA fallback via vercel.json rewrites).
- * /login is public; every other route requires auth and renders inside
- * MainLayout (sidebar + header + fixed mic + voice bar + toasts).
- * Employees & roles has a route but no sidebar button, as in v18 — it is
- * reached from Settings.
- */
-function RequireAuth({ children }: { children: ReactNode }) {
-  const { user, loading } = useAuth();
-  if (loading) return null;
-  if (!user) return <Navigate to="/login" replace />;
-  return <>{children}</>;
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { AuthProvider } from './hooks/useAuth';
+import { ShopProvider } from './hooks/useShop';
+import { ToastProvider } from './hooks/useToast';
+import { MainLayout } from './layouts/MainLayout';
+import { AuthModal } from './components/AuthModal';
+import { Toast } from './components/Toast';
+import { WelcomePage } from './pages/WelcomePage';
+import { DashboardPage } from './pages/DashboardPage';
+import { PosPage } from './pages/PosPage';
+import { SalesPage } from './pages/SalesPage';
+import { InventoryPage } from './pages/InventoryPage';
+import { ProductsPage } from './pages/ProductsPage';
+import { PurchasesPage } from './pages/PurchasesPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { ContactsPage } from './pages/ContactsPage';
+import { AssistantPage } from './pages/AssistantPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+function withLayout(element: React.ReactNode) {
+  return <MainLayout>{element}</MainLayout>;
 }
 
 export default function App() {
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route
-        element={
-          <RequireAuth>
-            <MainLayout />
-          </RequireAuth>
-        }
-      >
-        <Route path="/dashboard" element={<DashboardPage />} />
-        <Route path="/products" element={<ProductsPage />} />
-        <Route path="/categories" element={<CategoriesPage />} />
-        <Route path="/inventory" element={<InventoryPage />} />
-        <Route path="/purchases" element={<PurchasesPage />} />
-        <Route path="/sales" element={<SalesPage />} />
-        <Route path="/pos" element={<PosPage />} />
-        <Route path="/customers" element={<CustomersPage />} />
-        <Route path="/expenses" element={<ExpensesPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/employees" element={<EmployeesPage />} />
-        <Route path="/backup" element={<BackupPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
-      </Route>
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
-    </Routes>
+    <ToastProvider>
+      <AuthProvider>
+        <ShopProvider>
+          <HashRouter>
+            <Routes>
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/welcome" element={<WelcomePage />} />
+              <Route path="/dashboard" element={withLayout(<DashboardPage />)} />
+              <Route path="/pos" element={withLayout(<PosPage />)} />
+              <Route path="/sales" element={withLayout(<SalesPage />)} />
+              <Route path="/inventory" element={withLayout(<InventoryPage />)} />
+              <Route path="/products" element={withLayout(<ProductsPage />)} />
+              <Route path="/purchases" element={withLayout(<PurchasesPage />)} />
+              <Route path="/analytics" element={withLayout(<AnalyticsPage />)} />
+              <Route path="/contacts" element={withLayout(<ContactsPage />)} />
+              <Route path="/assistant" element={withLayout(<AssistantPage />)} />
+              <Route path="/settings" element={withLayout(<SettingsPage />)} />
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
+            <AuthModal />
+            <Toast />
+          </HashRouter>
+        </ShopProvider>
+      </AuthProvider>
+    </ToastProvider>
   );
 }
