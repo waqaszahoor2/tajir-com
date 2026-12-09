@@ -219,7 +219,7 @@ export function SettingsPage() {
   const signOut = async () => {
     await logout();
     navigate('/welcome');
-    notify('Signed out of demo');
+    notify('Signed out');
   };
 
   const setPerm = (role: 'Manager' | 'Cashier' | 'Stockist', idx: number, value: boolean) => {

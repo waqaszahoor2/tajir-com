@@ -3,7 +3,8 @@
 // Initial state is the HTML's seed() demo data (src/data/demo.ts), clearly
 // labelled DEMO. When the backend is reachable, refreshFromApi() pulls the
 // real catalog / inventory / customers / sales and replaces the demo lists;
-// when it is not reachable the app keeps working on demo data (demoMode).
+// when it is not reachable the app keeps working on demo data (demo preview
+// or unauthenticated data fallback — the data is not a login).
 //
 // Mapping notes (API_INVENTORY.md):
 //  - API products have ONE stock figure (inventory balances); the demo model

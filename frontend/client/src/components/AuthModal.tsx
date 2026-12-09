@@ -2,16 +2,28 @@
 // Matches the HTML's authModal(mode) (.auth-modal): brand mark, Welcome back
 // / Create your account, Sign In / Sign Up segment, Google + Microsoft
 // social row (opens the demo-account chooser), "or continue with email",
-// email + password (eye toggle), full-width submit, footer
-// "Demo only. Use sample details."
+// email + password (eye toggle), full-width submit.
 //
-// Real behaviour (the HTML's submit just closed the modal and went to the
-// dashboard — no account was created, no password saved):
+// The form is a REAL <form method="post"> so Chrome / Google Password
+// Manager detects the credential submission and offers to save it:
+//   - email:    name="username", autocomplete="username"
+//   - password: name="password", autocomplete="current-password" (sign in)
+//               or "new-password" (sign up, so Chrome offers a strong
+//               generated password and saves it)
+//   - full name (sign up): name="name", autocomplete="name"
+// The password-visibility toggle is type="button" so it never submits the
+// form. On success the password field is cleared and the app navigates
+// away, so the password is not left in the DOM. The password is never
+// stored anywhere (no localStorage / sessionStorage for credentials).
+//
+// Real behaviour only — there is NO demo login:
 //  - Sign In calls authApi.login, then GET /auth/me.
 //  - Sign Up first tries sign-in (existing user); if that fails it tries
 //    setupOwner (first-run bootstrap — 409 once an owner exists).
-//  - When the backend is unreachable, useAuth falls back to the labelled
-//    DEMO login (any non-empty credentials, sessionStorage only).
+//  - If the backend is unreachable or the credentials are wrong, an error
+//    is shown and nobody is signed in.
+//  - The social row opens the demo-account chooser; choosing the demo
+//    account enters the read-only DEMO PREVIEW (no session, no sign-in).
 
 import { useState } from 'react';
 import type { FormEvent } from 'react';
@@ -22,8 +34,17 @@ import { Icon } from './Icon';
 import { Modal } from './Modal';
 
 export function AuthModal() {
-  const { authModalOpen, authModalMode, openAuthModal, closeAuthModal, login, setupOwner, loginError, clearLoginError } =
-    useAuth();
+  const {
+    authModalOpen,
+    authModalMode,
+    openAuthModal,
+    closeAuthModal,
+    login,
+    setupOwner,
+    loginError,
+    clearLoginError,
+    enterDemoPreview,
+  } = useAuth();
   const { notify } = useToast();
   const navigate = useNavigate();
   const [fullName, setFullName] = useState('');
@@ -49,20 +70,26 @@ export function AuthModal() {
         ok = await login(email, password);
       }
       if (ok) {
+        // Clear the password so it is not left in the DOM after sign-in;
+        // the password manager has already captured the submission.
+        setPassword('');
         closeAuthModal();
         navigate('/dashboard');
-        notify('Welcome to the demo store');
+        notify(mode === 'up' ? 'Account created — welcome to SMART TAJIR' : 'Welcome back');
       }
     } finally {
       setBusy(false);
     }
   };
 
+  // Demo-account chooser: enters the read-only demo preview. This is NOT
+  // a sign-in — no session is created and the user stays unauthenticated.
   const demoAccount = () => {
     setSocial(null);
     closeAuthModal();
+    enterDemoPreview();
     navigate('/dashboard');
-    notify('Welcome to the demo store');
+    notify('Demo preview — sign in to use your store');
   };
 
   return (
@@ -100,13 +127,14 @@ export function AuthModal() {
           </button>
         </div>
         <div className="separator">or continue with email</div>
-        <form onSubmit={submit}>
+        <form method="post" onSubmit={submit}>
           {mode === 'up' ? (
             <label className="field">
               <span>Full name</span>
               <input
                 name="name"
                 type="text"
+                autoComplete="name"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 required
@@ -117,10 +145,10 @@ export function AuthModal() {
           <label className="field">
             <span>Email address</span>
             <input
-              name="email"
+              name="username"
               type="email"
               placeholder="you@example.com"
-              autoComplete="off"
+              autoComplete="username"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -134,7 +162,7 @@ export function AuthModal() {
                 type={showPassword ? 'text' : 'password'}
                 placeholder="At least 8 characters"
                 minLength={8}
-                autoComplete="new-password"
+                autoComplete={mode === 'up' ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -162,11 +190,11 @@ export function AuthModal() {
             </button>
           </div>
         </form>
-        <p className="auth-note">Demo only. Use sample details.</p>
       </Modal>
 
       {/* Social sign-in chooser — the HTML's socialDialog(provider).
-          SOCIAL SIGN-IN — launch your provider flow here. */}
+          Choosing the demo account opens the read-only demo preview;
+          it is not a sign-in and creates no session. */}
       <Modal
         open={authModalOpen && social !== null}
         title={`Continue with ${social ?? ''}`}

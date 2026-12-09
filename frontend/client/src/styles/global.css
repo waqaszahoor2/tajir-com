@@ -477,6 +477,9 @@ tr.clickable:hover .invoice{color:var(--cyan)}
 
 /* Brand and account access */
 .landing{min-height:100vh;padding:0 clamp(30px,6vw,116px) 102px;overflow:hidden;background:radial-gradient(ellipse 36% 55% at 71% 34%,#102f733d,transparent),radial-gradient(ellipse 35% 52% at 83% 55%,#4510834d,transparent),radial-gradient(ellipse 60% 65% at 15% 68%,#0a32534a,transparent);display:flex;flex-direction:column;justify-content:space-between}
+.notice-bar{display:flex;align-items:center;gap:10px;margin-top:18px;padding:12px 16px;border:1px solid #e8b93e55;background:#e8b93e14;color:#f3d98b;border-radius:12px;font-size:.9rem}
+.notice-bar span{flex:1}
+.notice-bar button{border:0;background:none;color:inherit;display:inline-flex;padding:4px;cursor:pointer}
 .landing>header{height:88px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);gap:20px}
 .landing nav{display:flex;gap:32px}
 .landing .linkbtn{font-size:.92rem;min-height:40px;border:none;background:none;font-weight:500;color:#b5c4e0;padding-inline:4px}

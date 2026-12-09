@@ -43,7 +43,7 @@ const SCREEN_TILES: { id: string; label: string; icon: string; to: string }[] = 
 ];
 
 export function WelcomePage() {
-  const { openAuthModal } = useAuth();
+  const { openAuthModal, enterDemoPreview, inactivityNotice, clearInactivityNotice } = useAuth();
   const navigate = useNavigate();
   const [screensOpen, setScreensOpen] = useState(false);
 
@@ -60,6 +60,15 @@ export function WelcomePage() {
 
   return (
     <div className="landing">
+      {inactivityNotice ? (
+        <div className="notice-bar" role="alert">
+          <Icon name="TriangleAlert" size={17} />
+          <span>{inactivityNotice}</span>
+          <button type="button" aria-label="Dismiss" onClick={clearInactivityNotice}>
+            <Icon name="X" size={16} />
+          </button>
+        </div>
+      ) : null}
       <header>
         <Link className="brand" to="/welcome" title="SMART TAJIR home">
           <img src={BRAND_MARK} width={37} height={37} alt="" />
@@ -71,7 +80,7 @@ export function WelcomePage() {
           <button type="button" className="linkbtn" onClick={scrollToFeatures}>
             Features
           </button>
-          <Link className="linkbtn" to="/dashboard">
+          <Link className="linkbtn" to="/dashboard" onClick={enterDemoPreview}>
             Live demo
           </Link>
           <button type="button" className="linkbtn" onClick={() => setScreensOpen(true)}>
@@ -108,7 +117,7 @@ export function WelcomePage() {
               Sign In
             </button>
           </div>
-          <Link className="demo-link" to="/dashboard">
+          <Link className="demo-link" to="/dashboard" onClick={enterDemoPreview}>
             <Icon name="CirclePlay" size={18} />
             Explore the demo store
           </Link>
@@ -120,7 +129,7 @@ export function WelcomePage() {
 
       <div id="features">
         {FEATURES.map((f) => (
-          <Link key={f.title} to={f.to}>
+          <Link key={f.title} to={f.to} onClick={enterDemoPreview}>
             <Chip icon={f.icon} color={f.color} size={22} />
             <h3>{f.title}</h3>
             <p>{f.desc}</p>
@@ -157,6 +166,9 @@ export function WelcomePage() {
               className={`jump-tile${t.id === 'welcome' ? ' here' : ''}`}
               onClick={() => {
                 setScreensOpen(false);
+                // App screens from the landing page open the demo preview
+                // (no session); the landing tile itself needs no preview.
+                if (t.id !== 'welcome') enterDemoPreview();
                 navigate(t.to);
               }}
             >

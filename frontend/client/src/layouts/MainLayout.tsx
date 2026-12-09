@@ -73,7 +73,7 @@ type PopoverKind = 'profile' | 'store' | 'notifications' | null;
 export function MainLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, demoMode, logout, openAuthModal } = useAuth();
+  const { user, demoPreview, logout, openAuthModal } = useAuth();
   const shop = useShop();
   const { notify } = useToast();
   const [compact, setCompact] = useState(false);
@@ -122,7 +122,7 @@ export function MainLayout({ children }: { children: ReactNode }) {
   const handleLogout = useCallback(async () => {
     await logout();
     navigate('/welcome');
-    notify('Signed out of demo');
+    notify('Signed out');
   }, [logout, navigate, notify]);
 
   const markAllRead = useCallback(() => {
@@ -250,10 +250,10 @@ export function MainLayout({ children }: { children: ReactNode }) {
           >
             <Avatar name={shop.store.owner} color="violet" />
             <b>{shop.store.owner}</b>
-            <small>{user && 'roles' in user ? user.roles[0] ?? 'Owner' : 'Owner'}</small>
+            <small>{user?.roles[0] ?? 'Owner'}</small>
             <Icon name="ChevronDown" size={16} />
           </button>
-          {demoMode ? <span className="pill gold">DEMO</span> : null}
+          {demoPreview ? <span className="pill gold">DEMO</span> : null}
         </header>
 
         <main className={`main ${currentPage}`}>{children}</main>
