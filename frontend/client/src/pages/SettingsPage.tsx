@@ -11,9 +11,10 @@
 // The HTML's permission toggles write immediately and are display-only —
 // they do not enforce anything, on the backend or here.
 //
-// Return behaviour (enterSettings / returnAfterSettings in the HTML): after
-// saving, the page returns to the view it came from via history back, or
-// the dashboard if there is none.
+// Saving stays on the Settings page (v2.4): the old returnAfterSettings()
+// history-back after save kicked the user to whatever page they came from
+// (e.g. the Assistant page), so it was removed from the save handler.
+// Discard already stayed on Settings; Save now does the same.
 
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -86,7 +87,6 @@ export function SettingsPage() {
   const [staffError, setStaffError] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const historyLenRef = useRef(window.history.length);
   const loadedRef = useRef(false);
 
   // Load the real store settings when the backend is reachable.
@@ -110,15 +110,6 @@ export function SettingsPage() {
       })
       .finally(() => setLiveLoading(false));
   }, []);
-
-  const returnAfterSettings = () => {
-    // Mirrors returnAfterSettings(): go back to the view we came from.
-    if (window.history.length > historyLenRef.current || window.history.length > 1) {
-      navigate(-1);
-    } else {
-      navigate('/dashboard');
-    }
-  };
 
   const validate = (): boolean => {
     if (!form.owner.trim()) {
@@ -191,7 +182,9 @@ export function SettingsPage() {
         /* preferences stay in memory */
       }
       notify(live ? 'Settings saved' : 'Settings saved (demo)');
-      returnAfterSettings();
+      // v2.4: stay on Settings after saving (same tab). Do NOT navigate
+      // away — the previous history-back here sent the user to the page
+      // they came from (e.g. the Assistant page).
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save settings. Try again.');
     } finally {

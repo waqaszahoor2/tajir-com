@@ -279,6 +279,43 @@ export const DEMO_DATA_SETS: Record<7 | 30 | 90, DemoDataSet> = {
   },
 };
 
+export type DemoRange = 7 | 30 | 90;
+
+export interface DemoSummary {
+  set: DemoDataSet;
+  /** Sum of this range's own revenue series. */
+  rev: number;
+  /** Sum of this range's own profit series. */
+  net: number;
+  /** This range's own order total. */
+  orders: number;
+  /** This range's own customer total. */
+  customers: number;
+}
+
+/**
+ * Single source of truth for a demo range's KPIs (v2.4). Revenue and net
+ * profit are the SUMS of that range's own revenue/profit series, and
+ * orders/customers are that range's own totals — so the four KPIs, the
+ * chart series, and the totals always come from the same range and can
+ * never be read from different ranges. The Dashboard and the Assistant
+ * both derive their 7/30/90-day figures from this helper.
+ *
+ * Verified totals: 7 days Rs 516,250 / Rs 237,700 / 1,248 / 864;
+ * 30 days Rs 2,163,300 / Rs 827,300 / 4,915 / 1,824;
+ * 90 days Rs 6,167,500 / Rs 2,369,600 / 14,200 / 3,231.
+ */
+export function demoSummaryForRange(range: DemoRange): DemoSummary {
+  const set = DEMO_DATA_SETS[range];
+  return {
+    set,
+    rev: set.revenue.reduce((a, b) => a + b, 0),
+    net: set.profit.reduce((a, b) => a + b, 0),
+    orders: set.orders,
+    customers: set.customers,
+  };
+}
+
 /** DEMO/FICTIONAL: hard-coded category % splits used by catRing()/categoryDetails(). */
 export const DEMO_CATEGORY_SPLITS: Record<7 | 30 | 90, number[]> = {
   7: [38, 24, 18, 12, 8],

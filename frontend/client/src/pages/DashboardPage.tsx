@@ -32,8 +32,8 @@ import {
   BASE_CATEGORIES,
   CAT_COLORS,
   DEMO_CATEGORY_SPLITS,
-  DEMO_DATA_SETS,
   DEMO_DEFAULT_ACTIVITIES,
+  demoSummaryForRange,
 } from '../data/demo';
 import {
   ApiError,
@@ -105,6 +105,15 @@ export function DashboardPage() {
   useEffect(() => {
     let cancelled = false;
     setLiveState('loading');
+    // v2.4: drop every live figure from the previous range immediately, so
+    // no stale live value from another range can be shown while the new
+    // range loads (or if its fetch fails).
+    setLiveSummary(null);
+    setLiveDaily(null);
+    setLiveTop(null);
+    setLiveCatSplits(null);
+    setLiveLow(null);
+    setLiveSales(null);
     const now = new Date();
     const start = new Date(now);
     start.setDate(now.getDate() - (range - 1));
@@ -188,9 +197,12 @@ export function DashboardPage() {
 
   // --- demo summary (HTML summary(): dataSets + new-sale deltas) ----------
   const demo = useMemo(() => {
-    const set = DEMO_DATA_SETS[range];
-    const revenue = [...set.revenue];
-    const profit = [...set.profit];
+    // v2.4: all four KPIs come from the single range-keyed helper, so they
+    // can never be read from different ranges. Fresh demo sales are folded
+    // into the last bucket and the totals are re-summed from the series.
+    const summary = demoSummaryForRange(range);
+    const revenue = [...summary.set.revenue];
+    const profit = [...summary.set.profit];
     const fresh = shop.sales.filter((s) => s.newSale);
     revenue[6] += fresh.reduce((a, s) => a + s.total - s.tax, 0);
     profit[6] += fresh.reduce(
@@ -198,12 +210,12 @@ export function DashboardPage() {
       0,
     );
     return {
-      labels: set.labels,
+      labels: summary.set.labels,
       revenue,
       profit,
-      orders: set.orders + fresh.length,
-      customers: set.customers,
-      change: set.change,
+      orders: summary.orders + fresh.length,
+      customers: summary.customers,
+      change: summary.set.change,
       rev: revenue.reduce((a, b) => a + b, 0),
       net: profit.reduce((a, b) => a + b, 0),
     };

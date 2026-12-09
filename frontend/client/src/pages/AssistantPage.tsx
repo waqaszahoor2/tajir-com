@@ -1,21 +1,37 @@
 // AssistantPage — /assistant. Ported from the HTML's assistantView(),
 // reply(), startListening(), suggested() and historyButtons().
 //
-// Voice: Web Speech API only (services/voice.ts) — lang 'en-PK', no Groq /
-// Whisper / API key / audio upload, and NO TTS (the HTML has none). Status
-// text lives in #speech-status. The layout's voice orb fires the window
-// event 'tajir:listen', which this page listens for and starts listening.
-// Text replies go through askAssistant(): POST /api/v1/nlp/command first
-// when reachable, falling back to the local keyword reply (which answers
-// from demo data). Action buttons on replies navigate to the right page
-// (stock-adjust / order-new / contact-view deep-link into the target page).
+// Voice (v2.5): Groq Whisper STT FIRST — the mic records with MediaRecorder
+// (services/speech.ts) and posts the audio to POST /api/v1/voice/transcribe
+// (server-side Groq key, whisper-large-v3-turbo); the transcript is sent as
+// the question with method 'voice'. An audio file can be uploaded the same
+// way. When the server route is unavailable (not configured, not signed in,
+// network error), the page falls back to browser Web Speech input
+// (services/voice.ts) with a short status note. There is NO TTS (the HTML
+// has none). Status text lives in #speech-status. The layout's voice orb
+// fires the window event 'tajir:listen', which this page listens for and
+// starts listening (same toggleListen flow). Text replies go through
+// askAssistant(): POST /api/v1/nlp/command first when reachable, falling
+// back to the local keyword reply (which answers from demo data). Action
+// buttons on replies navigate to the right page (stock-adjust / order-new /
+// contact-view deep-link into the target page).
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CSSProperties, FormEvent } from 'react';
+import type { ChangeEvent, CSSProperties, FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useShop } from '../hooks/useShop';
 import { useToast } from '../hooks/useToast';
 import { DEMO_ASSISTANT_STARTERS, DEMO_ASSISTANT_SUGGESTIONS } from '../data/demo';
+import { ApiError } from '../services/api';
+import {
+  cancelRecording,
+  groqLanguage,
+  isRecording,
+  startRecording,
+  stopRecording,
+  transcribeAudio,
+  transcribeFile,
+} from '../services/speech';
 import { askAssistant, isListening, startListening, stopListening } from '../services/voice';
 import { money, num } from '../utils/format';
 import { Avatar, Chip } from '../components/DataTable';
@@ -77,6 +93,7 @@ export function AssistantPage() {
   const [processing, setProcessing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const ask = useCallback(
@@ -109,7 +126,103 @@ export function AssistantPage() {
     }
   }, []);
 
+  /** Browser Web Speech fallback (voice.ts) with a note explaining why. */
+  const startWebSpeech = useCallback(
+    (note: string) => {
+      setListening(true);
+      startListening({
+        onStatus: (message) => {
+          // Keep the fallback note visible while listening.
+          if (message.startsWith('Listening')) {
+            setSpeechStatus(`${note} Listening… Tap the microphone to stop.`);
+          } else {
+            handleStatus(message);
+          }
+        },
+        onResult: (transcript) => {
+          setListening(false);
+          setSpeechStatus('');
+          void ask(transcript, 'voice');
+        },
+      });
+    },
+    [ask, handleStatus],
+  );
+
+  /**
+   * Map a transcription failure to a status message. Server-side problems
+   * (key not configured, not signed in, network, server error) fall back to
+   * browser Web Speech; rate limit / too large / unsupported format are
+   * terminal messages — the browser mic would not fix them.
+   */
+  const handleTranscribeError = useCallback(
+    (err: unknown) => {
+      setListening(false);
+      if (err instanceof ApiError) {
+        switch (err.code) {
+          case 'RATE_LIMITED':
+            setSpeechStatus(
+              'Voice transcription is busy right now (rate limit). Try again in a moment or type below.',
+            );
+            return;
+          case 'FILE_TOO_LARGE':
+            setSpeechStatus(
+              'That recording is over the 25 MB limit. Record a shorter clip or upload a smaller file.',
+            );
+            return;
+          case 'UNSUPPORTED_AUDIO_FORMAT':
+            setSpeechStatus(
+              'That audio format is not supported. Use flac, mp3, mp4, mpeg, mpga, m4a, ogg, wav or webm.',
+            );
+            return;
+          case 'EMPTY_AUDIO':
+            setSpeechStatus('The recording is empty. Try again or type below.');
+            return;
+          case 'VOICE_NOT_CONFIGURED':
+          case 'VOICE_CONFIG_ERROR':
+            startWebSpeech('Server voice transcription is not set up — using browser voice input.');
+            return;
+          case 'UNAUTHENTICATED':
+            startWebSpeech('You are not signed in — using browser voice input.');
+            return;
+          default:
+            // NETWORK_ERROR, TRANSCRIPTION_FAILED, HTTP_ERROR, ...
+            startWebSpeech('Could not reach the voice service — using browser voice input.');
+            return;
+        }
+      }
+      startWebSpeech('Voice transcription failed — using browser voice input.');
+    },
+    [startWebSpeech],
+  );
+
+  /** Transcribe recorded/uploaded audio, then ask with the transcript. */
+  const transcribeAndAsk = useCallback(
+    async (blob: Blob, filename?: string) => {
+      setSpeechStatus('Transcribing…');
+      try {
+        const result = await transcribeAudio(blob, groqLanguage(), filename);
+        const text = result.text.trim();
+        if (!text) {
+          setSpeechStatus(result.note ?? 'No speech detected. Try again or type below.');
+          return;
+        }
+        setSpeechStatus('');
+        await ask(text, 'voice');
+      } catch (err) {
+        handleTranscribeError(err);
+      }
+    },
+    [ask, handleTranscribeError],
+  );
+
   const toggleListen = useCallback(() => {
+    // A Groq recording is in progress — stop it; onResult transcribes it.
+    if (isRecording()) {
+      stopRecording();
+      return;
+    }
+    // Browser voice input is in progress — stop it.
     if (isListening()) {
       stopListening();
       setListening(false);
@@ -117,15 +230,56 @@ export function AssistantPage() {
       return;
     }
     setListening(true);
-    startListening({
-      onStatus: handleStatus,
-      onResult: (transcript) => {
+    // Groq Whisper first (server-side, whisper-large-v3-turbo); browser
+    // Web Speech is the fallback when the server route is unavailable.
+    startRecording({
+      onStatus: (message) => {
+        setSpeechStatus(message);
+        if (
+          message.startsWith('Microphone access') ||
+          message.startsWith('Voice recording is unavailable') ||
+          message.startsWith('No microphone')
+        ) {
+          setListening(false);
+        }
+      },
+      onResult: (blob) => {
         setListening(false);
-        setSpeechStatus('');
-        void ask(transcript, 'voice');
+        void transcribeAndAsk(blob);
+      },
+      onError: (err) => {
+        setListening(false);
+        if (err.code === 'mic-denied' || err.code === 'no-mic') {
+          setSpeechStatus(err.message);
+          return;
+        }
+        startWebSpeech('Voice recording is unavailable — using browser voice input.');
       },
     });
-  }, [ask, handleStatus]);
+  }, [startWebSpeech, transcribeAndAsk]);
+
+  /** Transcribe a user-chosen audio file, then ask with the transcript. */
+  const handleFileUpload = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = ''; // allow choosing the same file again
+      if (!file) return;
+      setSpeechStatus(`Transcribing ${file.name}…`);
+      try {
+        const result = await transcribeFile(file, groqLanguage());
+        const text = result.text.trim();
+        if (!text) {
+          setSpeechStatus(result.note ?? 'No speech detected in that file. Try another file or type below.');
+          return;
+        }
+        setSpeechStatus('');
+        await ask(text, 'voice');
+      } catch (err) {
+        handleTranscribeError(err);
+      }
+    },
+    [ask, handleTranscribeError],
+  );
 
   // The layout's voice orb fires 'tajir:listen' when clicked on this page.
   useEffect(() => {
@@ -134,6 +288,7 @@ export function AssistantPage() {
     return () => {
       window.removeEventListener('tajir:listen', onListen);
       stopListening();
+      cancelRecording();
     };
   }, [toggleListen]);
 
@@ -190,6 +345,7 @@ export function AssistantPage() {
 
   const newChat = () => {
     stopListening();
+    cancelRecording();
     setListening(false);
     setSpeechStatus('');
     setActiveChat(-1);
@@ -298,6 +454,24 @@ export function AssistantPage() {
                 onClick={toggleListen}
               >
                 <Icon name="Mic" size={19} />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".flac,.mp3,.mp4,.mpeg,.mpga,.m4a,.ogg,.wav,.webm"
+                style={{ display: 'none' }}
+                aria-label="Upload audio"
+                onChange={handleFileUpload}
+              />
+              <button
+                type="button"
+                className="mic"
+                aria-label="Upload audio"
+                title="Upload audio"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={processing || listening}
+              >
+                <Icon name="Upload" size={19} />
               </button>
               <input
                 ref={inputRef}

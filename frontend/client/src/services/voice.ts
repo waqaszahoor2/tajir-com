@@ -7,7 +7,12 @@
 // when the setting is Urdu, otherwise 'en-PK' — Chrome has no Roman Urdu
 // locale, and en-PK is the closest match for Latin-script Urdu speech.
 // There is NO Groq, NO Whisper, NO API key, NO audio upload, NO fetch
-// anywhere in this design.
+// anywhere in THIS module.
+//
+// NOTE (v2.5): Groq Whisper STT lives in services/speech.ts and is tried
+// FIRST by AssistantPage (POST /api/v1/voice/transcribe, server-side key).
+// This module remains the browser-voice fallback when the server route is
+// unavailable — see AssistantPage toggleListen().
 //
 // TTS / spoken replies: NONE. The assistant never speaks; replies are text
 // only, rendered in the conversation panel. Do not add TTS here — that would
@@ -23,7 +28,7 @@
 // backend is reachable and falls back to the local reply — including when the
 // NLP router 404s (it is absent on Vercel).
 
-import { DEMO_DATA_SETS } from '../data/demo';
+import { demoSummaryForRange } from '../data/demo';
 import type { DemoDataSet } from '../data/demo';
 import type { ChatMessage, Product, PurchaseOrder, Sale, ShopState } from '../types';
 import { dateAgo, money, num } from '../utils/format';
@@ -581,9 +586,12 @@ export function reply(question: string, shop: ShopState): LocalReply {
   // languages (English 'month' / '30 days', Roman Urdu 'mahina',
   // Urdu script 'مہینہ'), else 7.
   const day = /month|30 days|mahina|maheena|مہینہ/.test(q) ? 30 : 7;
-  const set = DEMO_DATA_SETS[day as 7 | 30 | 90];
-  const rev = set.revenue.reduce((a, b) => a + b, 0);
-  const net = set.profit.reduce((a, b) => a + b, 0);
+  // v2.4: same single-source helper as the Dashboard, so the Assistant's
+  // 7/30-day revenue and profit can never disagree with the Dashboard's.
+  const summary = demoSummaryForRange(day as 7 | 30 | 90);
+  const set = summary.set;
+  const rev = summary.rev;
+  const net = summary.net;
   const low = shop.products.filter((p) => p.qty <= p.min);
   const openOrders = shop.orders.filter((o) => o.status !== 'Received');
   const pending = shop.sales.filter((s) => s.status === 'Pending');

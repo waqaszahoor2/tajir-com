@@ -23,10 +23,13 @@
 //    items you sent at create-sale time if you need a receipt).
 //  - Sale returns list, filtered/paginated sales history (GET /pos/sales is
 //    the latest 100, no filters), single-customer GET, single-expense GET.
-//  - Notifications, voice/STT/TTS, password change/reset, user delete/disable.
+//  - Notifications, TTS (spoken replies), password change/reset, user delete/disable.
 //  - Backup download (server-side files only), payment-method config.
 //  - GET /api/v1/backups/drive/callback must NOT be called directly (OAuth
 //    redirect landing). GET /api/v1/nlp/* 404s on Vercel — feature-detect it.
+//
+// Voice STT exists: POST /api/v1/voice/transcribe (multipart, see voiceApi
+// below) transcribes audio with Groq Whisper server-side. TTS does not.
 
 export const API_BASE: string =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ?? '';
@@ -69,6 +72,26 @@ interface RequestOptions {
   noCsrf?: boolean;
 }
 
+async function handleResponse<T>(res: Response): Promise<T> {
+  if (res.status === 204) return undefined as T;
+  let payload: unknown = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  if (!res.ok) {
+    const errObj = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
+    throw new ApiError(
+      res.status,
+      errObj?.code ?? 'HTTP_ERROR',
+      errObj?.message ?? `Request failed with status ${res.status}`,
+      errObj?.details ?? null,
+    );
+  }
+  return payload as T;
+}
+
 async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
   const method = opts.method ?? 'GET';
   const headers: Record<string, string> = {};
@@ -94,23 +117,34 @@ async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     // LAN host not reachable). Not an HTTP error.
     throw new ApiError(0, 'NETWORK_ERROR', 'Backend unreachable. Check that the API server is running and VITE_API_BASE_URL is correct.', err);
   }
-  if (res.status === 204) return undefined as T;
-  let payload: unknown = null;
+  return handleResponse<T>(res);
+}
+
+/**
+ * Multipart helper — same conventions as request() (credentials: 'include',
+ * X-CSRF-Token on non-GET, same error envelope), but the body is a
+ * FormData. Do NOT set Content-Type here: the browser sets
+ * multipart/form-data with the boundary.
+ */
+async function requestMultipart<T>(path: string, form: FormData, method = 'POST'): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (method !== 'GET') {
+    const csrf = readCsrfToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  let res: Response;
   try {
-    payload = await res.json();
-  } catch {
-    payload = null;
+    res = await fetch(`${API_BASE}/api/v1${path}`, {
+      method,
+      headers,
+      body: form,
+      credentials: 'include',
+    });
+  } catch (err) {
+    // Network failure — same as request().
+    throw new ApiError(0, 'NETWORK_ERROR', 'Backend unreachable. Check that the API server is running and VITE_API_BASE_URL is correct.', err);
   }
-  if (!res.ok) {
-    const errObj = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)?.error;
-    throw new ApiError(
-      res.status,
-      errObj?.code ?? 'HTTP_ERROR',
-      errObj?.message ?? `Request failed with status ${res.status}`,
-      errObj?.details ?? null,
-    );
-  }
-  return payload as T;
+  return handleResponse<T>(res);
 }
 
 function query(params: Record<string, string | number | boolean | undefined>): string {
@@ -604,6 +638,25 @@ export const nlpApi = {
   },
   async audit(params: { page?: number; page_size?: number } = {}) {
     return request(`/nlp/audit${query(params)}`);
+  },
+};
+
+// --------------------------------------------------------------------- voice
+// Server-side speech-to-text (Groq Whisper whisper-large-v3-turbo).
+// POST /api/v1/voice/transcribe — multipart/form-data {file, language?},
+// auth required (session + CSRF, like every other mutation). Returns
+// {text, language, model}; 503 VOICE_NOT_CONFIGURED when the server has no
+// GROQ_API_KEY, 429 RATE_LIMITED when Groq is rate-limited. The frontend
+// (services/speech.ts) falls back to browser Web Speech input in those
+// cases. There is NO TTS endpoint — replies stay text-only.
+export const voiceApi = {
+  async transcribe(form: FormData): Promise<{
+    text: string;
+    language: string | null;
+    model: string;
+    note?: string;
+  }> {
+    return requestMultipart('/voice/transcribe', form);
   },
 };
 
