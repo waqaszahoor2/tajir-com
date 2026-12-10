@@ -14,13 +14,13 @@
 // for Web Speech.
 //
 // Recording is capped at 120 seconds (well under the 25 MB free-tier cap
-// for Opus audio) and stops automatically at the cap. v2.6 auto-submit:
-// once speech has been heard, 2 seconds of continuous silence (Web Audio
-// AnalyserNode RMS below SILENCE_RMS_THRESHOLD) stops the recording
-// automatically, and the transcript is asked exactly as if the user had
-// tapped the microphone to stop. Web Speech (services/voice.ts) remains
-// the fallback when the server route is unavailable — AssistantPage
-// decides that, not this module.
+// for Opus audio) and stops automatically at the cap. v2.8 instant
+// auto-submit: once speech has been heard, 0.5 seconds of continuous
+// silence (Web Audio AnalyserNode RMS below SILENCE_RMS_THRESHOLD) stops
+// the recording automatically, and the transcript is asked exactly as if
+// the user had tapped the microphone to stop. Web Speech
+// (services/voice.ts) remains the fallback when the server route is
+// unavailable — AssistantPage decides that, not this module.
 
 import { ApiError, voiceApi } from './api';
 
@@ -29,13 +29,13 @@ export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 /** 120 seconds — a single recording stops automatically at this cap. */
 export const MAX_RECORDING_MS = 120_000;
 /**
- * 2 seconds — v2.6 auto-submit: once speech has been heard, if the mic
+ * 0.5 seconds — v2.8 instant auto-submit: once speech has been heard, if the mic
  * level stays below SILENCE_RMS_THRESHOLD for this long continuously, the
  * recording stops automatically and the transcript is asked, exactly as if
  * the user had tapped the microphone to stop. The user never has to tap
  * stop after finishing a command.
  */
-export const AUTO_STOP_SILENCE_MS = 2_000;
+export const AUTO_STOP_SILENCE_MS = 500;
 /** RMS level (0–1) below which the mic is treated as silent. */
 export const SILENCE_RMS_THRESHOLD = 0.015;
 
@@ -214,8 +214,8 @@ export function startRecording({ onStatus, onResult, onError }: RecordCallbacks)
         onError({ code: 'failed', message: 'Recording failed. Try again or type below.' });
       };
       rec.start(250);
-      // v2.6 auto-submit: watch the mic level with an AnalyserNode. Once
-      // speech has been heard, 2 seconds of continuous silence stops the
+      // v2.8 instant auto-submit: watch the mic level with an AnalyserNode. Once
+      // speech has been heard, 0.5 seconds of continuous silence stops the
       // recording automatically — onstop then transcribes and asks, exactly
       // as if the user had tapped the microphone. If no speech is heard at
       // all, nothing auto-stops (the user may still be about to speak);
@@ -264,11 +264,11 @@ export function startRecording({ onStatus, onResult, onError }: RecordCallbacks)
         // Analyser unavailable — manual stop and the 120s cap still work.
         silenceCleanup = null;
       }
-      onStatus('Recording… It stops automatically after a 2-second pause (or tap the microphone to stop).');
+      onStatus('Recording… It stops automatically as soon as you pause (or tap the microphone to stop).');
       elapsedTimer = window.setInterval(() => {
         const s = Math.floor((Date.now() - startedAt) / 1000);
         onStatus(
-          `Recording… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} — stops automatically after a 2-second pause.`,
+          `Recording… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} — stops automatically as soon as you pause.`,
         );
       }, 1000);
       capTimer = window.setTimeout(() => {

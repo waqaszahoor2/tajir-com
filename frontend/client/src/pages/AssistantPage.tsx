@@ -12,10 +12,10 @@
 // fires the window event 'tajir:listen', which this page listens for and
 // starts listening (same toggleListen flow).
 //
-// Voice (v2.6 auto-submit): the user never has to tap the mic to stop.
-// Once speech has been heard, a 2-second pause stops the recording
+// Voice (v2.8 instant auto-submit): the user never has to tap the mic to stop.
+// Once speech has been heard, a brief 0.5-second pause stops the recording
 // (Groq path: silence detection in services/speech.ts) or the recognition
-// (Web Speech fallback: interim results + 2-second timer in
+// (Web Speech fallback: interim results + 0.5-second timer in
 // services/voice.ts) automatically, and the command is asked right away.
 // Text replies go through askAssistant(): POST /api/v1/nlp/command first
 // when reachable, falling back to the local keyword reply — which answers
@@ -142,7 +142,7 @@ export function AssistantPage() {
         onStatus: (message) => {
           // Keep the fallback note visible while listening.
           if (message.startsWith('Listening')) {
-            setSpeechStatus(`${note} Listening… It stops automatically after a 2-second pause (or tap the microphone to stop).`);
+            setSpeechStatus(`${note} Listening… It stops automatically as soon as you pause (or tap the microphone to stop).`);
           } else {
             handleStatus(message);
           }

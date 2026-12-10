@@ -14,9 +14,9 @@
 // This module remains the browser-voice fallback when the server route is
 // unavailable — see AssistantPage toggleListen().
 //
-// v2.6 auto-submit: interim results are enabled and a 2-second timer
+// v2.8 instant auto-submit: interim results are enabled and a 0.5-second timer
 // restarts on every interim/final result. When the user finishes a command
-// and pauses for 2 seconds, the timer stops the recognition and the final
+// and pauses briefly (0.5 seconds), the timer stops the recognition and the final
 // transcript is asked automatically — the user never has to tap the
 // microphone to stop. Manual tap-to-stop (stopListening) still works and
 // stops immediately.
@@ -105,11 +105,11 @@ function recognitionLang(): string {
 
 let recognition: SpeechRecognitionLike | null = null;
 /**
- * 2 seconds — v2.6 auto-submit: the timer restarts on every interim/final
+ * 0.5 seconds — v2.8 instant auto-submit: the timer restarts on every interim/final
  * result and stops the recognition when it fires, so a finished command is
- * asked automatically after a 2-second pause.
+ * asked automatically after a brief 0.5-second pause.
  */
-export const AUTO_STOP_SILENCE_MS = 2_000;
+export const AUTO_STOP_SILENCE_MS = 500;
 let silenceTimer: number | undefined;
 /** Latest interim transcript, used if recognition ends without a final result. */
 let lastInterim: string | null = null;
@@ -121,11 +121,11 @@ function clearSilenceTimer(): void {
   }
 }
 
-/** (Re)arm the 2-second auto-stop timer for the given recognition. */
+/** (Re)arm the 0.5-second auto-stop timer for the given recognition. */
 function armSilenceTimer(r: SpeechRecognitionLike): void {
   clearSilenceTimer();
   silenceTimer = window.setTimeout(() => {
-    // 2 seconds with no new result — stop so the final transcript is
+    // 0.5 seconds with no new result — stop so the final transcript is
     // delivered (onresult) or onend reports what was heard.
     try {
       r.stop();
@@ -166,9 +166,9 @@ export interface ListenOptions {
  * exact strings (not-allowed vs generic). onend with no result reports
  * "No speech detected…".
  *
- * v2.6 auto-submit: interim results are on and the 2-second silence timer
+ * v2.8 instant auto-submit: interim results are on and the 0.5-second silence timer
  * restarts on every result. When the user finishes a command and pauses
- * for 2 seconds, the timer stops the recognition and the final transcript
+ * briefly (0.5 seconds), the timer stops the recognition and the final transcript
  * is asked automatically — no tap-to-stop needed. If recognition ends
  * without a final result but interim speech was heard, the last interim
  * transcript is asked instead of reporting "No speech detected".
@@ -192,7 +192,7 @@ export function startListening({ onStatus, onResult }: ListenOptions): void {
     r.maxAlternatives = 1;
     r.continuous = false;
     lastInterim = null;
-    onStatus('Listening… It stops automatically after a 2-second pause (or tap the microphone to stop).');
+    onStatus('Listening… It stops automatically as soon as you pause (or tap the microphone to stop).');
     r.onresult = (e) => {
       if (recognition !== r) return;
       const last = e.results[e.results.length - 1];
@@ -203,7 +203,7 @@ export function startListening({ onStatus, onResult }: ListenOptions): void {
         recognition = null;
         onResult(transcript);
       } else {
-        // Interim result — speech is in progress; restart the 2-second
+        // Interim result — speech is in progress; restart the 0.5-second
         // auto-stop timer and remember the latest partial transcript.
         lastInterim = transcript;
         armSilenceTimer(r);
