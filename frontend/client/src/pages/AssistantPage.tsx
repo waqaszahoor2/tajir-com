@@ -10,9 +10,17 @@
 // (services/voice.ts) with a short status note. There is NO TTS (the HTML
 // has none). Status text lives in #speech-status. The layout's voice orb
 // fires the window event 'tajir:listen', which this page listens for and
-// starts listening (same toggleListen flow). Text replies go through
-// askAssistant(): POST /api/v1/nlp/command first when reachable, falling
-// back to the local keyword reply (which answers from demo data). Action
+// starts listening (same toggleListen flow).
+//
+// Voice (v2.6 auto-submit): the user never has to tap the mic to stop.
+// Once speech has been heard, a 2-second pause stops the recording
+// (Groq path: silence detection in services/speech.ts) or the recognition
+// (Web Speech fallback: interim results + 2-second timer in
+// services/voice.ts) automatically, and the command is asked right away.
+// Text replies go through askAssistant(): POST /api/v1/nlp/command first
+// when reachable, falling back to the local keyword reply — which answers
+// from the SIGNED-IN user's live data when signed in (never demo data),
+// and from demo data only in the explicit demo preview. Action
 // buttons on replies navigate to the right page (stock-adjust / order-new /
 // contact-view deep-link into the target page).
 
@@ -134,7 +142,7 @@ export function AssistantPage() {
         onStatus: (message) => {
           // Keep the fallback note visible while listening.
           if (message.startsWith('Listening')) {
-            setSpeechStatus(`${note} Listening… Tap the microphone to stop.`);
+            setSpeechStatus(`${note} Listening… It stops automatically after a 2-second pause (or tap the microphone to stop).`);
           } else {
             handleStatus(message);
           }
@@ -488,7 +496,17 @@ export function AssistantPage() {
                 <Icon name="SendHorizontal" size={19} />
               </button>
             </form>
-            <small>{shop.live ? 'Live backend connected — some answers still use demo figures.' : 'Based on demo data'}</small>
+            <small>
+              {shop.signedIn
+                ? shop.dataError
+                  ? 'Could not load your live data — the assistant cannot answer from your store right now.'
+                  : shop.refreshing
+                    ? 'Loading your live data…'
+                    : 'Live data — answers come from your store.'
+                : shop.live
+                  ? 'Live backend connected — some answers still use demo figures.'
+                  : 'Based on demo data'}
+            </small>
           </div>
         </section>
 

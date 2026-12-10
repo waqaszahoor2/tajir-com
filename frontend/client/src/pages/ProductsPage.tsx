@@ -146,6 +146,9 @@ export function ProductsPage() {
   }, []);
 
   const live = source === 'live';
+  // v2.6: a signed-in user never sees or edits demo data — a failed live
+  // call shows an error and an empty list instead.
+  const signedIn = shop.signedIn;
   const categories = live ? liveCategories.map((c) => c.name) : shop.categories;
 
   const demoRows = useMemo<ProdRow[]>(
@@ -285,6 +288,12 @@ export function ProductsPage() {
         }
         await loadLive();
       } else {
+        // v2.6: signed in with no live backend — never save locally and
+        // pretend it is the user's product. The error stays on the form.
+        if (signedIn) {
+          setEditorError('Could not save — the backend is unreachable. Your product was not saved.');
+          return;
+        }
         if (editor.key === null) {
           const nextId = Math.max(0, ...shop.products.map((p) => p.id)) + 1;
           shop.setShop({
@@ -364,6 +373,12 @@ export function ProductsPage() {
         await catalogApi.createCategory(name);
         await loadLive();
       } else {
+        // v2.6: signed in with no live backend — never save locally and
+        // pretend it is the user's category.
+        if (signedIn) {
+          setCatError('Could not add the category — the backend is unreachable. Your category was not saved.');
+          return;
+        }
         shop.setShop({ categories: [...shop.categories, name] });
       }
       setNewCatName('');
@@ -394,6 +409,12 @@ export function ProductsPage() {
         if (cat) await catalogApi.updateCategory(cat.id, { name });
         await loadLive();
       } else {
+        // v2.6: signed in with no live backend — never save locally and
+        // pretend it is the user's category.
+        if (signedIn) {
+          setCatError('Could not rename the category — the backend is unreachable. Your category was not renamed.');
+          return;
+        }
         shop.setShop({
           categories: shop.categories.map((c) => (c === oldName ? name : c)),
           products: shop.products.map((p) => (p.category === oldName ? { ...p, category: name } : p)),
@@ -422,8 +443,12 @@ export function ProductsPage() {
         <div>
           <h1>Products</h1>
           <p>
-            {num(filtered.length)} products{live ? '' : ' · demo data'}{' '}
-            {live ? <span className="pill mint">Live</span> : <span className="pill gold">DEMO</span>}
+            {num(filtered.length)} products{live || signedIn ? '' : ' · demo data'}{' '}
+            {live ? (
+              <span className="pill mint">Live</span>
+            ) : signedIn ? null : (
+              <span className="pill gold">DEMO</span>
+            )}
           </p>
         </div>
         <div className="actions">
@@ -436,7 +461,12 @@ export function ProductsPage() {
         </div>
       </div>
 
-      {live ? null : (
+      {live ? null : signedIn ? (
+        <p className="note">
+          Could not load your products — the backend is unreachable. Your product list is empty,
+          not demo data.
+        </p>
+      ) : (
         <p className="note">
           Showing demo products — the backend is unreachable, so edits are saved in this browser only.
         </p>
@@ -784,7 +814,11 @@ export function ProductsPage() {
             {catError}
           </p>
         ) : null}
-        {live ? null : <p className="note">Demo categories — saved in this browser only.</p>}
+        {live ? null : signedIn ? (
+          <p className="note">Could not load your categories — the backend is unreachable.</p>
+        ) : (
+          <p className="note">Demo categories — saved in this browser only.</p>
+        )}
       </Modal>
     </div>
   );

@@ -255,6 +255,11 @@ export function MainLayout({ children }: { children: ReactNode }) {
           {popover === 'profile' ? (
             <>
               <div className="pop-title">{shop.store.email}</div>
+              {shop.profileError ? (
+                <p className="note" style={{ margin: '0 16px 8px' }}>
+                  Could not load your store details — showing your sign-in name.
+                </p>
+              ) : null}
               <button type="button" className="menu-item" onClick={() => navigate('/settings')}>
                 <Icon name="UserRound" size={17} /> My profile
               </button>

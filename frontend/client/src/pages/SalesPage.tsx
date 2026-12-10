@@ -10,7 +10,9 @@
 // grouping and pagination therefore happen client-side over the fetched
 // rows. The live trend chart plots daily revenue only: the API has no
 // per-day profit series. Any live call failing falls back to demo data
-// with a visible "Demo data" label.
+// with a visible "Demo data" label — but ONLY in the explicit demo
+// preview. v2.6: when a real session is active, a failed live call shows
+// an error and an empty history, never the City Mart demo sales.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -53,6 +55,9 @@ export function SalesPage() {
   const { notify } = useToast();
   const navigate = useNavigate();
   const currency = shop.store.currency;
+  // v2.6: a signed-in user never sees demo sales — a failed live call
+  // shows an error and an empty history instead.
+  const signedIn = shop.signedIn;
 
   const [range, setRange] = useState<Range>(7);
   const [customFrom, setCustomFrom] = useState('');
@@ -142,7 +147,9 @@ export function SalesPage() {
   const chart: ChartData = useMemo(() => {
     const custom = range === 'custom';
     const grouped = custom || filter !== 'All' || query.trim() !== '';
-    if (!liveRows) {
+    // v2.6: signed in, a failed live fetch is NOT a demo chart — fall
+    // through to the live branch, which plots the (empty) filtered rows.
+    if (!liveRows && !signedIn) {
       // Demo: unfiltered chart comes from the demo dataSets (HTML behaviour).
       if (!grouped && range !== 'today') {
         const set = DEMO_DATA_SETS[range as 7 | 30];
@@ -305,6 +312,11 @@ export function SalesPage() {
           <>
             <span className="pill mint">Live data</span> Latest 100 sales from the backend. The API
             returns totals only — no line items, customer or payment method.
+          </>
+        ) : signedIn ? (
+          <>
+            Could not load your sales — the backend is unreachable. Your sales history is empty,
+            not demo data.
           </>
         ) : (
           <>

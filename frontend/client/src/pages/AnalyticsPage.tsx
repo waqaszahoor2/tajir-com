@@ -155,6 +155,9 @@ export function AnalyticsPage() {
 
   const live = source === 'live' && liveData !== null;
   const demo = DEMO_DATA_SETS[days];
+  // v2.6: a signed-in user never sees demo figures — a failed live call
+  // shows an error and zero/empty values instead.
+  const signedIn = shop.signedIn;
 
   // --- demo-derived figures (labelled DEMO) ---
   const demoRev = demo.revenue.reduce((a, b) => a + b, 0);
@@ -164,18 +167,18 @@ export function AnalyticsPage() {
   const demoExpense = demo.revenue.map((r, i) => r - demoLosses[i] - demo.profit[i]);
   const demoExpenseTotal = demoExpense.reduce((a, b) => a + b, 0);
 
-  const rev = live && liveData ? liveData.revenue.reduce((a, b) => a + b, 0) : demoRev;
-  const net = live && liveData ? liveData.profit.reduce((a, b) => a + b, 0) : demoNet;
-  const lossTotal = live ? 0 : demoLossTotal;
-  const expenseTotal = live && liveData ? liveData.expenses.reduce((a, b) => a + b, 0) : demoExpenseTotal;
-  const orders = live && liveData ? liveData.orders : demo.orders;
-  const growth = live && liveData ? liveData.growth : demo.change[0];
+  const rev = live && liveData ? liveData.revenue.reduce((a, b) => a + b, 0) : signedIn ? 0 : demoRev;
+  const net = live && liveData ? liveData.profit.reduce((a, b) => a + b, 0) : signedIn ? 0 : demoNet;
+  const lossTotal = live ? 0 : signedIn ? 0 : demoLossTotal;
+  const expenseTotal = live && liveData ? liveData.expenses.reduce((a, b) => a + b, 0) : signedIn ? 0 : demoExpenseTotal;
+  const orders = live && liveData ? liveData.orders : signedIn ? 0 : demo.orders;
+  const growth = live && liveData ? liveData.growth : signedIn ? null : demo.change[0];
 
-  const labels = live && liveData ? liveData.labels : demo.labels;
-  const revenueSeries = live && liveData ? liveData.revenue : demo.revenue;
-  const profitSeries = live && liveData ? liveData.profit : demo.profit;
-  const expenseSeries = live && liveData ? liveData.expenses : demoExpense;
-  const lossSeries = live && liveData ? liveData.losses : demoLosses;
+  const labels = live && liveData ? liveData.labels : signedIn ? [] : demo.labels;
+  const revenueSeries = live && liveData ? liveData.revenue : signedIn ? [] : demo.revenue;
+  const profitSeries = live && liveData ? liveData.profit : signedIn ? [] : demo.profit;
+  const expenseSeries = live && liveData ? liveData.expenses : signedIn ? [] : demoExpense;
+  const lossSeries = live && liveData ? liveData.losses : signedIn ? [] : demoLosses;
 
   const margin = rev ? (net / rev) * 100 : 0;
   const breakdown = [
@@ -187,10 +190,12 @@ export function AnalyticsPage() {
   const lowStockDemo = useMemo(() => shop.lowStock(), [shop]);
   const expenseBreakdown = useMemo(() => {
     if (live && liveData) return liveData.expenseByCat;
+    // v2.6: signed in with no live data — never the demo category splits.
+    if (signedIn) return [];
     const splits = DEMO_CATEGORY_SPLITS[days];
     const cats = shop.categories;
     return splits.map((pct, i) => ({ label: cats[i] ?? `Category ${i + 1}`, value: (demoExpenseTotal * pct) / 100 }));
-  }, [live, liveData, days, demoExpenseTotal, shop.categories]);
+  }, [live, liveData, days, demoExpenseTotal, shop.categories, signedIn]);
 
   const exportReport = () => {
     downloadCsv('report', [
@@ -223,7 +228,11 @@ export function AnalyticsPage() {
           <h1>Analytics &amp; reports</h1>
           <p>
             Revenue, profit and costs for the last {days} days.{' '}
-            {live ? <span className="pill mint">Live</span> : <span className="pill gold">DEMO</span>}
+            {live ? (
+              <span className="pill mint">Live</span>
+            ) : signedIn ? null : (
+              <span className="pill gold">DEMO</span>
+            )}
           </p>
         </div>
         <div className="actions">
@@ -248,7 +257,12 @@ export function AnalyticsPage() {
       </div>
 
       {source === 'loading' ? <p className="note">Loading reports…</p> : null}
-      {live ? null : (
+      {live ? null : signedIn ? (
+        <p className="note">
+          Could not load your reports — the backend is unreachable. Your figures are shown as zero,
+          not demo data.
+        </p>
+      ) : (
         <p className="note">
           Showing demo figures — the backend is unreachable. The HTML&apos;s hard-coded report totals do not
           reconcile with the demo sales ledger and are shown only as sample data.
@@ -315,16 +329,22 @@ export function AnalyticsPage() {
               </span>
             </div>
             <Legend labels={['Revenue', 'Net profit']} colors={['cyan', 'violet']} />
-            <Plot
-              labels={labels}
-              series={[
-                { label: 'Revenue', color: 'cyan', values: revenueSeries },
-                { label: 'Net profit', color: 'violet', values: profitSeries },
-              ]}
-              mode={chartMode}
-              height={202}
-              currency={currency}
-            />
+            {signedIn && !live ? (
+              <p className="note" style={{ padding: '0 20px 18px' }}>
+                Could not load your sales trend — the backend is unreachable.
+              </p>
+            ) : (
+              <Plot
+                labels={labels}
+                series={[
+                  { label: 'Revenue', color: 'cyan', values: revenueSeries },
+                  { label: 'Net profit', color: 'violet', values: profitSeries },
+                ]}
+                mode={chartMode}
+                height={202}
+                currency={currency}
+              />
+            )}
           </section>
           <section className="panel">
             <div className="panel-head">
@@ -346,17 +366,23 @@ export function AnalyticsPage() {
               </div>
             </div>
             <Legend labels={['Profit', 'Expenses', 'Losses']} colors={['mint', 'violet', 'gold']} />
-            <Plot
-              labels={labels}
-              series={[
-                { label: 'Profit', color: 'mint', values: profitSeries },
-                { label: 'Expenses', color: 'violet', values: expenseSeries },
-                { label: 'Losses', color: 'gold', values: lossSeries },
-              ]}
-              mode="stack"
-              height={178}
-              currency={currency}
-            />
+            {signedIn && !live ? (
+              <p className="note" style={{ padding: '0 20px 18px' }}>
+                Could not load your profit, expenses and losses — the backend is unreachable.
+              </p>
+            ) : (
+              <Plot
+                labels={labels}
+                series={[
+                  { label: 'Profit', color: 'mint', values: profitSeries },
+                  { label: 'Expenses', color: 'violet', values: expenseSeries },
+                  { label: 'Losses', color: 'gold', values: lossSeries },
+                ]}
+                mode="stack"
+                height={178}
+                currency={currency}
+              />
+            )}
           </section>
           <section className="panel financial">
             <div className="panel-head">
@@ -382,6 +408,8 @@ export function AnalyticsPage() {
             </div>
             {live ? (
               <p className="note">The backend has no loss tracking — losses are shown as 0.</p>
+            ) : signedIn ? (
+              <p className="note">Could not load your reports — the backend is unreachable.</p>
             ) : (
               <p className="note">Losses are synthetic ratios from the demo data, not a real ledger.</p>
             )}
@@ -407,6 +435,10 @@ export function AnalyticsPage() {
                 title={num(orders)}
                 subtitle="Orders"
               />
+            ) : signedIn ? (
+              <p className="note" style={{ padding: '0 20px 18px' }}>
+                Could not load your category sales — the backend is unreachable.
+              </p>
             ) : (
               <CatRing days={days} />
             )}
@@ -430,6 +462,10 @@ export function AnalyticsPage() {
                 ))}
                 noData="No sales in this period"
               />
+            ) : signedIn ? (
+              <p className="note" style={{ padding: '0 20px 18px' }}>
+                Could not load your category sales — the backend is unreachable.
+              </p>
             ) : (
               <DataTable
                 heads={['Category', 'Share']}
@@ -468,7 +504,9 @@ export function AnalyticsPage() {
             </div>
           ) : (
             <p className="note" style={{ padding: '0 20px 18px' }}>
-              No expenses recorded in this period.
+              {signedIn
+                ? 'Could not load your expenses — the backend is unreachable.'
+                : 'No expenses recorded in this period.'}
             </p>
           )}
         </section>
@@ -496,6 +534,10 @@ export function AnalyticsPage() {
                 No products are low on stock.
               </p>
             )
+          ) : signedIn ? (
+            <p className="note" style={{ padding: '0 20px 18px' }}>
+              Could not load your stock — the backend is unreachable.
+            </p>
           ) : lowStockDemo.length > 0 ? (
             <div style={{ padding: '0 20px 18px' }}>
               {lowStockDemo.map((p) => (

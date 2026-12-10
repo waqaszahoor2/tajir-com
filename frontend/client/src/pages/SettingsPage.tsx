@@ -6,7 +6,10 @@
 // only stores {name, city, address, tax_rate} (tax_rate is a string like
 // "5%"), so branch / owner / email / phone / currency / language /
 // preferences are local display settings saved in this browser and labelled
-// DEMO when the backend is unreachable. Staff editing is local-only (the
+// DEMO when the backend is unreachable — but ONLY in the explicit demo
+// preview. v2.6: when a real session is active, the profile fields start
+// from the signed-in user (useAuth), never the demo owner, and a save with
+// no live backend is blocked instead of saved locally. Staff editing is local-only (the
 // backend has no staff-profile endpoint; auth users are a different thing).
 // The HTML's permission toggles write immediately and are display-only —
 // they do not enforce anything, on the backend or here.
@@ -64,15 +67,19 @@ interface StaffEditorState {
 export function SettingsPage() {
   const shop = useShop();
   const { notify } = useToast();
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const navigate = useNavigate();
+  // v2.6: a signed-in user never sees the demo owner/store — the profile
+  // fields start from the signed-in user, and a save with no live backend
+  // is blocked instead of saved locally.
+  const signedIn = shop.signedIn;
 
   const [tab, setTab] = useState<SettingsTab>('Profile');
   const [live, setLive] = useState(false);
   const [liveLoading, setLiveLoading] = useState(true);
   const [form, setForm] = useState({
-    owner: shop.store.owner,
-    email: shop.store.email,
+    owner: signedIn && user ? user.username : shop.store.owner,
+    email: signedIn && user ? user.username : shop.store.email,
     phone: shop.store.phone,
     name: shop.store.name,
     branch: shop.store.branch,
@@ -148,6 +155,12 @@ export function SettingsPage() {
   const saveSettings = async (e: FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
+    // v2.6: signed in with no live backend — never save locally and
+    // pretend the account's settings were saved.
+    if (signedIn && !live) {
+      setError('Could not save settings — the backend is unreachable. Your settings were not saved.');
+      return;
+    }
     setSaving(true);
     const taxNum = Number(form.tax);
     const taxRate = `${taxNum}%`;
@@ -194,8 +207,8 @@ export function SettingsPage() {
 
   const discard = () => {
     setForm({
-      owner: shop.store.owner,
-      email: shop.store.email,
+      owner: signedIn && user ? user.username : shop.store.owner,
+      email: signedIn && user ? user.username : shop.store.email,
       phone: shop.store.phone,
       name: shop.store.name,
       branch: shop.store.branch,
@@ -276,7 +289,11 @@ export function SettingsPage() {
           <h1>Settings</h1>
           <p>
             Store profile, preferences and team.{' '}
-            {live ? <span className="pill mint">Live</span> : <span className="pill gold">DEMO</span>}
+            {live ? (
+              <span className="pill mint">Live</span>
+            ) : signedIn ? null : (
+              <span className="pill gold">DEMO</span>
+            )}
           </p>
         </div>
         <div className="actions">
@@ -305,7 +322,12 @@ export function SettingsPage() {
       </div>
 
       {liveLoading ? <p className="note">Loading store settings…</p> : null}
-      {live ? null : (
+      {live ? null : signedIn ? (
+        <p className="note" style={{ marginTop: 14 }}>
+          Could not load your store settings — the backend is unreachable. Your settings are not
+          saved locally.
+        </p>
+      ) : (
         <p className="note" style={{ marginTop: 14 }}>
           The backend is unreachable — settings are saved in this browser only and labelled demo.
         </p>
@@ -362,7 +384,7 @@ export function SettingsPage() {
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   maxLength={28}
-                  placeholder="City Mart"
+                  placeholder={signedIn ? 'Your store name' : 'City Mart'}
                 />
               </label>
               <label className="field">

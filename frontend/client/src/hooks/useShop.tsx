@@ -1,10 +1,20 @@
 // Shop state — the demo-data store plus the live-API refresh path.
 //
 // Initial state is the HTML's seed() demo data (src/data/demo.ts), clearly
-// labelled DEMO. When the backend is reachable, refreshFromApi() pulls the
-// real catalog / inventory / customers / sales and replaces the demo lists;
-// when it is not reachable the app keeps working on demo data (demo preview
-// or unauthenticated data fallback — the data is not a login).
+// labelled DEMO, used ONLY by the explicit demo preview (Welcome page
+// "Explore the demo store"). When a real session exists (useAuth user), the
+// demo seed is dropped immediately and the lists hold the user's REAL data
+// from refreshFromApi() — even when empty. If the backend is unreachable
+// while signed in, the lists stay EMPTY with dataError set; the app never
+// falls back to demo figures for a signed-in user. When the session ends,
+// the demo seed is restored.
+//
+// Identity (v2.6): the store name/owner/email in shop.store are the demo
+// seed only while signed out. When signed in they are replaced with the
+// real backend identity — owner/email from GET /api/v1/auth/me (the
+// username) and the store name from GET /api/v1/settings. If the settings
+// fetch fails, the identity falls back to the sign-in detail and
+// profileError is set; the demo identity is never substituted.
 //
 // Mapping notes (API_INVENTORY.md):
 //  - API products have ONE stock figure (inventory balances); the demo model
@@ -19,10 +29,11 @@
 //  - There is NO suppliers / purchase-orders endpoint: orders stay demo-only
 //    (see the comment in services/api.ts).
 
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { seedDemoShop } from '../data/demo';
 import type {
+  ApiUser,
   Contact,
   DiscountMode,
   PriceTier,
@@ -31,8 +42,9 @@ import type {
   ShopState,
   Warehouse,
 } from '../types';
-import { catalogApi, customersApi, inventoryApi, posApi, toNum } from '../services/api';
+import { catalogApi, customersApi, inventoryApi, posApi, settingsApi, toNum } from '../services/api';
 import { round } from '../utils/format';
+import { useAuth } from './useAuth';
 
 export type CartLine = { id: number; qty: number };
 
@@ -46,6 +58,19 @@ export interface CartTotals {
 export interface ShopContextValue extends ShopState {
   /** True when the lists below came from the live API (not demo data). */
   live: boolean;
+  /** True when a real session is active (GET /auth/me succeeded). */
+  signedIn: boolean;
+  /**
+   * True when signed in but the store settings (GET /api/v1/settings)
+   * could not be loaded, so the identity fell back to the sign-in detail.
+   * Never true in demo mode.
+   */
+  profileError: boolean;
+  /**
+   * Set when signed in and the live data refresh failed (backend
+   * unreachable). The lists are then EMPTY — never demo data.
+   */
+  dataError: string | null;
   /** True while a refresh is in flight. */
   refreshing: boolean;
   refreshFromApi: () => Promise<boolean>;
@@ -87,8 +112,14 @@ export interface ShopContextValue extends ShopState {
 const ShopContext = createContext<ShopContextValue | null>(null);
 
 export function ShopProvider({ children }: { children: ReactNode }) {
+  const { user } = useAuth();
+  const userRef = useRef<ApiUser | null>(null);
+  userRef.current = user;
   const [shop, setShopState] = useState<ShopState>(() => seedDemoShop());
   const [live, setLive] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+  const [profileError, setProfileError] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQueryState] = useState('');
   const [category, setCategoryState] = useState('All');
@@ -262,6 +293,10 @@ export function ShopProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // --- live refresh ---
+  // v2.6: when a real session is active, the lists below are the user's
+  // REAL data only. On failure they stay EMPTY (dataError set) — the City
+  // Mart demo dataset is never substituted for a signed-in user. Demo data
+  // is only the initial seed, used by the explicit demo preview.
   const refreshFromApi = useCallback(async (): Promise<boolean> => {
     setRefreshing(true);
     try {
@@ -272,6 +307,9 @@ export function ShopProvider({ children }: { children: ReactNode }) {
         customersApi.list({ page_size: 100 }),
         posApi.listSales(),
       ]);
+      // The session may have ended while the fetch was in flight — never
+      // apply live data to a signed-out (demo) shop.
+      if (!userRef.current) return false;
       const qtyById = new Map(balances.items.map((b) => [b.product_id, toNum(b.quantity)]));
       const minById = new Map(balances.items.map((b) => [b.product_id, toNum(b.minimum_stock)]));
       const products: Product[] = prods.items.map((ap, i) => ({
@@ -317,9 +355,17 @@ export function ShopProvider({ children }: { children: ReactNode }) {
         categories: cats.map((c) => c.name),
       }));
       setLive(true);
+      setDataError(null);
       return true;
     } catch {
-      // Backend unreachable or session expired — keep demo data.
+      // Backend unreachable or session expired. Signed in: the lists stay
+      // EMPTY with an error (never demo data). Signed out: keep the demo
+      // seed (demo preview).
+      if (userRef.current) {
+        setDataError(
+          'Could not load your store data — the backend is unreachable. Your data is shown empty, not demo data.',
+        );
+      }
       setLive(false);
       return false;
     } finally {
@@ -327,11 +373,93 @@ export function ShopProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // --- signed-in identity + data -------------------------------------------
+  // When a real session exists, the shop must show the SIGNED-IN user's
+  // identity and data — never the demo owner/store or the City Mart demo
+  // dataset. The demo seed is dropped the moment a session appears, and
+  // restored when the session ends (sign-out / expiry), so the demo preview
+  // keeps working. The store name comes from GET /api/v1/settings and the
+  // owner/email from GET /api/v1/auth/me (the username). If the settings
+  // fetch fails, the identity falls back to the sign-in detail (the email
+  // used to sign in) and profileError is set — the demo identity is never
+  // substituted.
+  useEffect(() => {
+    let cancelled = false;
+    if (user) {
+      const username = user.username;
+      setSignedIn(true);
+      setDataError(null);
+      setProfileError(false);
+      setLive(false);
+      // Drop every demo list immediately — a signed-in user must never see
+      // City Mart demo figures, even while the live data is still loading.
+      setShopState((prev) => ({
+        ...prev,
+        products: [],
+        contacts: [],
+        sales: [],
+        orders: [],
+        categories: [],
+        events: [],
+        staff: [],
+      }));
+      void (async () => {
+        try {
+          const s = await settingsApi.get();
+          if (cancelled) return;
+          setShopState((prev) => ({
+            ...prev,
+            store: {
+              ...prev.store,
+              name: s.name || username,
+              branch: s.city,
+              address: s.address,
+              owner: username,
+              email: username,
+              phone: '',
+            },
+          }));
+          setProfileError(false);
+        } catch {
+          if (cancelled) return;
+          setShopState((prev) => ({
+            ...prev,
+            store: {
+              ...prev.store,
+              name: username,
+              branch: '',
+              address: '',
+              owner: username,
+              email: username,
+              phone: '',
+            },
+          }));
+          setProfileError(true);
+        }
+      })();
+      void refreshFromApi();
+    } else {
+      // No session: back to the demo seed (explicit demo preview, or the
+      // signed-out landing state). The demo data lives here only.
+      setSignedIn(false);
+      setProfileError(false);
+      setDataError(null);
+      setLive(false);
+      setShopState(() => seedDemoShop());
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [user, refreshFromApi]);
+
   return (
     <ShopContext.Provider
       value={{
         ...shop,
         live,
+        signedIn,
+        profileError,
+        dataError,
         refreshing,
         refreshFromApi,
         setShop,

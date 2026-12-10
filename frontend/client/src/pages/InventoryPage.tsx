@@ -3,7 +3,9 @@
 //
 // Data: GET /api/v1/inventory/balances when the backend is reachable
 // (live rows); otherwise the demo products from useShop(), clearly labelled
-// DEMO. The backend has no warehouses — live rows map the single balance
+// DEMO — but ONLY in the explicit demo preview. v2.6: when a real session
+// is active, a failed live call shows an error and an empty list, never
+// the demo stock. The backend has no warehouses — live rows map the single balance
 // quantity to Main Branch and Reserve is not offered in live mode.
 // Stock adjustments call POST /api/v1/inventory/adjustments/{id} (add/remove)
 // or POST /api/v1/inventory/reconcile/{id} (set) when live, else update the
@@ -154,6 +156,9 @@ export function InventoryPage() {
   );
   const rows = source === 'live' ? liveRows : demoRows;
   const live = source === 'live';
+  // v2.6: a signed-in user never sees demo stock — a failed live call
+  // shows an error and an empty list instead.
+  const signedIn = shop.signedIn;
 
   // Deep-link from the Assistant: /inventory?adjust=<demo id | api id>
   // and suggested action: /inventory?filter=Alerts.
@@ -286,6 +291,12 @@ export function InventoryPage() {
         await loadBalances();
         notify('Stock updated');
       } else if (adjustRow.demoId !== null) {
+        // v2.6: signed in with no live backend — never adjust locally and
+        // pretend it is the user's stock. The error stays on the form.
+        if (signedIn) {
+          setAdjustError('Could not update stock — the backend is unreachable. Your adjustment was not saved.');
+          return;
+        }
         const delta = adjustOp === 'add' ? unitsNum : adjustOp === 'remove' ? -unitsNum : unitsNum - adjustCurrent;
         const next = adjustOp === 'set' ? unitsNum : adjustCurrent + delta;
         shop.setShop({
@@ -340,7 +351,7 @@ export function InventoryPage() {
           <h1>Inventory</h1>
           <p>
             Stock levels across the store.{' '}
-            {!live ? <span className="pill gold">DEMO</span> : null}
+            {!live && !signedIn ? <span className="pill gold">DEMO</span> : null}
             {live ? <span className="pill mint">Live</span> : null}
           </p>
         </div>
@@ -354,7 +365,12 @@ export function InventoryPage() {
         </div>
       </div>
 
-      {live ? null : (
+      {live ? null : signedIn ? (
+        <p className="note">
+          Could not load your stock — the backend is unreachable. Your inventory is empty, not
+          demo data.
+        </p>
+      ) : (
         <p className="note">
           Showing demo stock — the backend is unreachable, so adjustments are saved in this browser only.
         </p>
@@ -410,7 +426,7 @@ export function InventoryPage() {
               aria-label="Warehouse"
             >
               <option value="qty">Main Branch</option>
-              {live ? null : <option value="back">Reserve warehouse</option>}
+              {live || signedIn ? null : <option value="back">Reserve warehouse</option>}
               <option value="all">All warehouses</option>
             </select>
             <Icon name="ChevronDown" size={15} />
@@ -540,7 +556,11 @@ export function InventoryPage() {
             ) : (
               <EmptyState
                 title="No movements recorded"
-                detail="Demo data has no movement ledger — adjustments you make in this session will appear here."
+                detail={
+                  signedIn
+                    ? 'Could not load your movement history — the backend is unreachable.'
+                    : 'Demo data has no movement ledger — adjustments you make in this session will appear here.'
+                }
                 icon="History"
               />
             );
@@ -582,7 +602,7 @@ export function InventoryPage() {
                 <span className="select">
                   <select value={adjustWh} onChange={(e) => setAdjustWh(e.target.value as 'qty' | 'back')}>
                     <option value="qty">Main Branch</option>
-                    {live ? null : <option value="back">Reserve warehouse</option>}
+                    {live || signedIn ? null : <option value="back">Reserve warehouse</option>}
                   </select>
                   <Icon name="ChevronDown" size={15} />
                 </span>
@@ -634,7 +654,11 @@ export function InventoryPage() {
                 <b>{num(Math.max(0, adjustNew))} units</b>
               </div>
             </div>
-            {live ? null : <p className="note">Demo adjustment — saved in this browser only.</p>}
+            {live ? null : signedIn ? (
+              <p className="note">Could not update stock — the backend is unreachable.</p>
+            ) : (
+              <p className="note">Demo adjustment — saved in this browser only.</p>
+            )}
             {adjustError ? (
               <p className="form-error" role="alert">
                 {adjustError}

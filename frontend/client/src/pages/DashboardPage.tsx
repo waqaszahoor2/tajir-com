@@ -21,8 +21,10 @@
 //  - Recent sales: GET /api/v1/pos/sales (totals only — no customer,
 //    payment or line items, per API_INVENTORY.md §7).
 // Any live call failing (unreachable, 401, 403) falls back to demo data
-// with a visible "Demo data" label; nothing is ever presented as live
-// when it is not.
+// with a visible "Demo data" label — but ONLY in the explicit demo
+// preview. v2.6: when a real session is active, a failed live call shows
+// an error and the user's figures as zero/empty, never the City Mart demo
+// figures; nothing is ever presented as live when it is not.
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -80,6 +82,9 @@ export function DashboardPage() {
   const { notify } = useToast();
   const navigate = useNavigate();
   const currency = shop.store.currency;
+  // v2.6: a signed-in user never sees demo figures — failed live calls
+  // show an error and zero/empty values instead.
+  const signedIn = shop.signedIn;
 
   const [range, setRange] = useState<Range>(7);
   const [chartMode, setChartMode] = useState<'line' | 'bars'>('line');
@@ -229,7 +234,7 @@ export function DashboardPage() {
   const kpis: KpiDef[] = [
     {
       label: 'Total sales',
-      value: money(isLive ? liveRev : demo.rev, currency, true),
+      value: money(isLive ? liveRev : signedIn ? 0 : demo.rev, currency, true),
       icon: 'Wallet',
       color: 'cyan',
       delta: demo.change[0],
@@ -237,7 +242,7 @@ export function DashboardPage() {
     },
     {
       label: 'Net profit',
-      value: money(isLive ? liveNet : demo.net, currency, true),
+      value: money(isLive ? liveNet : signedIn ? 0 : demo.net, currency, true),
       icon: 'TrendingUp',
       color: 'violet',
       delta: demo.change[1],
@@ -245,7 +250,7 @@ export function DashboardPage() {
     },
     {
       label: 'Total orders',
-      value: num(isLive ? liveOrders : demo.orders),
+      value: num(isLive ? liveOrders : signedIn ? 0 : demo.orders),
       icon: 'ShoppingBag',
       color: 'mint',
       delta: demo.change[2],
@@ -253,7 +258,7 @@ export function DashboardPage() {
     },
     {
       label: 'Customers',
-      value: num(demo.customers),
+      value: num(signedIn ? 0 : demo.customers),
       icon: 'UsersRound',
       color: 'gold',
       delta: demo.change[3],
@@ -267,7 +272,8 @@ export function DashboardPage() {
   // --- recent sales / activity --------------------------------------------
   const recentRows: SaleRow[] =
     liveSales ?? shop.sales.slice(0, 3).map((s) => demoSaleRow(s, (id) => shop.contactById(id)?.name ?? 'Walk-in customer'));
-  const activities = [...shop.events, ...DEMO_DEFAULT_ACTIVITIES];
+  // v2.6: signed in, the demo activity feed is not the user's activity.
+  const activities = signedIn ? shop.events : [...shop.events, ...DEMO_DEFAULT_ACTIVITIES];
 
   const activityRows = (limit: number) => (
     <div className="activity-list">
@@ -305,8 +311,10 @@ export function DashboardPage() {
   }, [shop.sales]);
 
   // --- category splits ------------------------------------------------------
-  const splits = liveCatSplits ?? DEMO_CATEGORY_SPLITS[range];
-  const totalOrders = isLive ? liveOrders : demo.orders;
+  // v2.6: signed in with no live splits, the splits are zeros — never the
+  // demo category splits.
+  const splits = liveCatSplits ?? (signedIn ? [0, 0, 0, 0, 0] : DEMO_CATEGORY_SPLITS[range]);
+  const totalOrders = isLive ? liveOrders : signedIn ? 0 : demo.orders;
 
   // --- invoice settle -------------------------------------------------------
   const settleInvoice = async (row: SaleRow) => {
@@ -376,7 +384,15 @@ export function DashboardPage() {
         ) : isLive ? (
           <>
             <span className="pill mint">Live data</span> Revenue, profit and orders from the backend
-            reports API. The Customers figure is demo data — the API has no customer count.
+            reports API.{' '}
+            {signedIn
+              ? 'The Customers figure has no live source and is shown as zero.'
+              : 'The Customers figure is demo data — the API has no customer count.'}
+          </>
+        ) : signedIn ? (
+          <>
+            Could not load your live figures — the backend is unreachable. Your figures are shown
+            as zero, not demo data.
           </>
         ) : (
           <>
@@ -402,8 +418,13 @@ export function DashboardPage() {
                 </>
               ) : k.demoOnly && isLive ? (
                 <>
-                  <b>Demo</b>
+                  <b>{signedIn ? '—' : 'Demo'}</b>
                   <span>no live source</span>
+                </>
+              ) : signedIn ? (
+                <>
+                  <b>—</b>
+                  <span>No live data</span>
                 </>
               ) : (
                 <>
@@ -466,6 +487,8 @@ export function DashboardPage() {
                 Net profit is not plotted.
               </p>
             </>
+          ) : signedIn ? (
+            <p className="note">Could not load your revenue — the backend is unreachable.</p>
           ) : (
             <>
               <Legend labels={['Revenue', 'Net profit']} colors={['cyan', 'violet']} />
@@ -499,6 +522,8 @@ export function DashboardPage() {
               title={num(totalOrders)}
               subtitle="Orders"
             />
+          ) : signedIn ? (
+            <p className="note">Could not load your category sales — the backend is unreachable.</p>
           ) : (
             <CatRing days={range} orders={totalOrders} />
           )}
@@ -573,6 +598,8 @@ export function DashboardPage() {
                 />
               ))}
             </div>
+          ) : signedIn && shop.products.length === 0 ? (
+            <p className="note">You have no products yet — add your first product.</p>
           ) : (
             <p className="note">All products are above their reorder levels.</p>
           )}
@@ -645,7 +672,13 @@ export function DashboardPage() {
           ))}
         </div>
         <BillRow k="Total orders" v={num(totalOrders)} className="total" />
-        {isLive && !liveCatSplits ? <p className="note">Category split: demo data.</p> : null}
+        {isLive && !liveCatSplits ? (
+          <p className="note">
+            {signedIn
+              ? 'Category split is not available from the live API.'
+              : 'Category split: demo data.'}
+          </p>
+        ) : null}
         <div className="form-actions">
           <button
             type="button"

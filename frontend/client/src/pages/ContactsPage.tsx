@@ -2,9 +2,10 @@
 // contactEditor() and contactDetail().
 //
 // Data: GET /api/v1/customers when the backend is reachable (live customers);
-// otherwise the demo contacts from useShop(), labelled DEMO. Vendors are
-// contacts with kind Vendor — the backend has NO vendor endpoint, so the
-// Vendors tab is always demo data and says so. Customer create/update use
+// otherwise the demo contacts from useShop(), labelled DEMO — but ONLY in
+// the explicit demo preview. Vendors are contacts with kind Vendor — the
+// backend has NO vendor endpoint, so the Vendors tab is demo data in demo
+// mode and empty when signed in (a signed-in user never sees demo vendors). Customer create/update use
 // customersApi; there is no delete endpoint (deactivation would be PATCH
 // {is_active: false}). The backend has no loyalty points, balances, or
 // lifetime sales, so those fields are 0 in live mode and shown as such.
@@ -118,6 +119,10 @@ export function ContactsPage() {
   }, []);
 
   const live = source === 'live';
+  // v2.6: a signed-in user never sees demo contacts — a failed live call
+  // shows an error and an empty list instead; the Vendors tab is empty
+  // when signed in (no vendor endpoint exists).
+  const signedIn = shop.signedIn;
   const demoContacts = useMemo<ContactRow[]>(
     () =>
       shop.contacts.map((c) => ({
@@ -138,9 +143,9 @@ export function ContactsPage() {
   );
 
   const rows: ContactRow[] = useMemo(() => {
-    if (tab === 'Vendor') return demoContacts.filter((c) => c.kind === 'Vendor');
+    if (tab === 'Vendor') return signedIn ? [] : demoContacts.filter((c) => c.kind === 'Vendor');
     return live ? liveCustomers : demoContacts.filter((c) => c.kind === 'Customer');
-  }, [tab, live, liveCustomers, demoContacts]);
+  }, [tab, live, liveCustomers, demoContacts, signedIn]);
 
   // Deep-links: /contacts?tab=Vendor and /contacts?view=<demo id | api id>.
   useEffect(() => {
@@ -243,6 +248,17 @@ export function ContactsPage() {
         }
         await loadLive();
       } else {
+        // v2.6: signed in with no live backend — never save locally and
+        // pretend it is the user's contact. (Vendors have no backend
+        // endpoint at all, so a signed-in vendor save is always blocked.)
+        if (signedIn) {
+          setEditorError(
+            editor.kind === 'Vendor'
+              ? 'Vendors are not available for a signed-in account — the backend has no vendor endpoint.'
+              : 'Could not save — the backend is unreachable. Your contact was not saved.',
+          );
+          return;
+        }
         if (editor.key === null) {
           const nextId = Math.max(0, ...shop.contacts.map((c) => c.id)) + 1;
           shop.setShop({
@@ -288,7 +304,7 @@ export function ContactsPage() {
         <div>
           <h1>Contacts</h1>
           <p>
-            Customers and vendors. <span className="pill gold">DEMO</span>
+            Customers and vendors. {signedIn ? null : <span className="pill gold">DEMO</span>}
             {tab === 'Customer' && live ? <span className="pill mint">Live</span> : null}
           </p>
         </div>
@@ -331,9 +347,16 @@ export function ContactsPage() {
 
       {tab === 'Vendor' ? (
         <p className="note" style={{ marginTop: 14 }}>
-          Vendors are demo-only — the backend has no vendor endpoint, so vendor contacts are kept in this browser.
+          {signedIn
+            ? 'Vendors are not available for a signed-in account — the backend has no vendor endpoint.'
+            : 'Vendors are demo-only — the backend has no vendor endpoint, so vendor contacts are kept in this browser.'}
         </p>
-      ) : live ? null : (
+      ) : live ? null : signedIn ? (
+        <p className="note" style={{ marginTop: 14 }}>
+          Could not load your customers — the backend is unreachable. Your customer list is empty,
+          not demo data.
+        </p>
+      ) : (
         <p className="note" style={{ marginTop: 14 }}>
           Showing demo contacts — the backend is unreachable, so edits are saved in this browser only.
         </p>

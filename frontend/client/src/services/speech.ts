@@ -14,9 +14,13 @@
 // for Web Speech.
 //
 // Recording is capped at 120 seconds (well under the 25 MB free-tier cap
-// for Opus audio) and stops automatically at the cap. Web Speech
-// (services/voice.ts) remains the fallback when the server route is
-// unavailable — AssistantPage decides that, not this module.
+// for Opus audio) and stops automatically at the cap. v2.6 auto-submit:
+// once speech has been heard, 2 seconds of continuous silence (Web Audio
+// AnalyserNode RMS below SILENCE_RMS_THRESHOLD) stops the recording
+// automatically, and the transcript is asked exactly as if the user had
+// tapped the microphone to stop. Web Speech (services/voice.ts) remains
+// the fallback when the server route is unavailable — AssistantPage
+// decides that, not this module.
 
 import { ApiError, voiceApi } from './api';
 
@@ -24,6 +28,16 @@ import { ApiError, voiceApi } from './api';
 export const MAX_AUDIO_BYTES = 25 * 1024 * 1024;
 /** 120 seconds — a single recording stops automatically at this cap. */
 export const MAX_RECORDING_MS = 120_000;
+/**
+ * 2 seconds — v2.6 auto-submit: once speech has been heard, if the mic
+ * level stays below SILENCE_RMS_THRESHOLD for this long continuously, the
+ * recording stops automatically and the transcript is asked, exactly as if
+ * the user had tapped the microphone to stop. The user never has to tap
+ * stop after finishing a command.
+ */
+export const AUTO_STOP_SILENCE_MS = 2_000;
+/** RMS level (0–1) below which the mic is treated as silent. */
+export const SILENCE_RMS_THRESHOLD = 0.015;
 
 export const SUPPORTED_AUDIO_EXTENSIONS = [
   '.flac',
@@ -102,12 +116,27 @@ let recordStream: MediaStream | null = null;
 let recordStarting = false;
 let elapsedTimer: number | undefined;
 let capTimer: number | undefined;
+/** Cleanup for the silence-detection analyser (v2.6 auto-stop). */
+let silenceCleanup: (() => void) | null = null;
+
+function clearSilenceDetection(): void {
+  if (silenceCleanup) {
+    const fn = silenceCleanup;
+    silenceCleanup = null;
+    try {
+      fn();
+    } catch {
+      /* already torn down */
+    }
+  }
+}
 
 export function isRecording(): boolean {
   return recorder !== null || recordStarting;
 }
 
 function clearRecordTimers(): void {
+  clearSilenceDetection();
   if (elapsedTimer !== undefined) {
     window.clearInterval(elapsedTimer);
     elapsedTimer = undefined;
@@ -185,11 +214,61 @@ export function startRecording({ onStatus, onResult, onError }: RecordCallbacks)
         onError({ code: 'failed', message: 'Recording failed. Try again or type below.' });
       };
       rec.start(250);
-      onStatus('Recording… Tap the microphone to stop.');
+      // v2.6 auto-submit: watch the mic level with an AnalyserNode. Once
+      // speech has been heard, 2 seconds of continuous silence stops the
+      // recording automatically — onstop then transcribes and asks, exactly
+      // as if the user had tapped the microphone. If no speech is heard at
+      // all, nothing auto-stops (the user may still be about to speak);
+      // the 120-second cap and the manual tap-to-stop still apply. If the
+      // analyser cannot be set up, recording continues without auto-stop.
+      try {
+        const audioCtx = new AudioContext();
+        void audioCtx.resume().catch(() => undefined);
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+        let heardSpeech = false;
+        let silenceSince: number | null = null;
+        const silenceTimer = window.setInterval(() => {
+          analyser.getByteTimeDomainData(samples);
+          let sum = 0;
+          for (let i = 0; i < samples.length; i++) {
+            const v = (samples[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / samples.length);
+          if (rms > SILENCE_RMS_THRESHOLD) {
+            heardSpeech = true;
+            silenceSince = null;
+          } else if (heardSpeech) {
+            if (silenceSince === null) {
+              silenceSince = Date.now();
+            } else if (Date.now() - silenceSince >= AUTO_STOP_SILENCE_MS) {
+              onStatus('Finished speaking — transcribing…');
+              if (recorder === rec) rec.stop();
+            }
+          }
+        }, 100);
+        silenceCleanup = () => {
+          window.clearInterval(silenceTimer);
+          try {
+            source.disconnect();
+          } catch {
+            /* already disconnected */
+          }
+          void audioCtx.close().catch(() => undefined);
+        };
+      } catch {
+        // Analyser unavailable — manual stop and the 120s cap still work.
+        silenceCleanup = null;
+      }
+      onStatus('Recording… It stops automatically after a 2-second pause (or tap the microphone to stop).');
       elapsedTimer = window.setInterval(() => {
         const s = Math.floor((Date.now() - startedAt) / 1000);
         onStatus(
-          `Recording… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} — tap the microphone to stop.`,
+          `Recording… ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} — stops automatically after a 2-second pause.`,
         );
       }, 1000);
       capTimer = window.setTimeout(() => {

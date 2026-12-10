@@ -14,6 +14,9 @@
 //    decremented, customer spent/points/balance updated, sale unshifted
 //    with newSale: true) and the invoice is clearly labelled a DEMO receipt.
 //    A failed live attempt NEVER claims a live sale succeeded.
+//    v2.6: when a real session is active, the DEMO path is DISABLED — a
+//    failed live sale is not completed locally at all, and the pay dialog
+//    stays open with the error. Demo receipts are demo-mode only.
 // The local demo ledger is updated in both paths (it is the UI's ledger);
 // the live backend is the system of record only when its POST succeeds.
 
@@ -62,6 +65,10 @@ export function PosPage() {
   const shop = useShop();
   const { notify } = useToast();
   const currency = shop.store.currency;
+  // v2.6: a signed-in user never gets a demo receipt — a failed live sale
+  // is not completed locally, and a failed live customer create is not
+  // saved locally either.
+  const signedIn = shop.signedIn;
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('All');
@@ -290,7 +297,9 @@ export function PosPage() {
           apiItems.push({ product_id: pid, quantity: l.qty, discount_amount: 0 });
         }
         if (missing) {
-          liveError = 'Some products have no live catalogue record — saved locally as a demo receipt.';
+          liveError = signedIn
+            ? 'Some products have no live catalogue record — the sale was not recorded.'
+            : 'Some products have no live catalogue record — saved locally as a demo receipt.';
         } else {
           try {
             let customer_id: string | undefined;
@@ -329,6 +338,15 @@ export function PosPage() {
             liveError = err instanceof ApiError ? err.message : 'Live sale failed.';
           }
         }
+      }
+      // v2.6: signed in, a failed live sale is NOT completed locally — a
+      // demo receipt is not the user's sale. Keep the pay dialog open
+      // with the error so the user can retry or cancel.
+      if (signedIn && !liveSale) {
+        setPayError(
+          liveError ?? 'Could not record the sale — the backend is unreachable. Your sale was not saved.',
+        );
+        return;
       }
       const sale = applyLocalSale(payMethod, totals, lines);
       const row = demoSaleRow(sale, (id) => shop.contactById(id)?.name ?? 'Walk-in customer');
@@ -413,10 +431,22 @@ export function PosPage() {
         try {
           await customersApi.create({ name, phone: ncPhone.trim(), email: ncEmail.trim() });
           createdLive = true;
-        } catch {
+        } catch (err) {
+          // v2.6: signed in, a failed live create is NOT saved locally —
+          // a demo contact is not the user's customer.
+          if (signedIn) {
+            setNcError(
+              err instanceof ApiError ? err.message : 'Could not add the customer — the backend is unreachable.',
+            );
+            return;
+          }
           // Fall through to local-only; the sale-time lookup just won't
           // find a live record for this customer.
         }
+      } else if (signedIn) {
+        // v2.6: signed in with no live backend — never create locally.
+        setNcError('Could not add the customer — the backend is unreachable. Your customer was not saved.');
+        return;
       }
       const id = Math.max(...shop.contacts.map((c) => c.id), 0) + 1;
       const contact: Contact = {
@@ -470,7 +500,11 @@ export function PosPage() {
         </div>
       </div>
       {reachable === false ? (
-        <p className="note">Backend unreachable — sales are saved locally as demo receipts.</p>
+        <p className="note">
+          {signedIn
+            ? 'Backend unreachable — sales cannot be recorded right now. Nothing is saved locally as a demo receipt.'
+            : 'Backend unreachable — sales are saved locally as demo receipts.'}
+        </p>
       ) : reachable ? (
         <p className="note">
           <span className="pill mint">Live backend</span> Sales are recorded on the live backend when

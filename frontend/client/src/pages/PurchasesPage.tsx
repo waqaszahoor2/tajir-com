@@ -10,6 +10,9 @@
 // contacts with kind Vendor; the contact itself is covered by customersApi,
 // but purchase orders are not. Until a backend endpoint exists, orders
 // created here live in this browser session only.
+// v2.6: when a real session is active, this page is empty with a note —
+// a signed-in user never sees demo orders or vendors, and cannot create
+// a local demo order.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
@@ -47,6 +50,9 @@ export function PurchasesPage() {
   const vendors = useMemo(() => shop.contacts.filter((c) => c.kind === 'Vendor'), [shop.contacts]);
   const orders = shop.orders;
   const currency = shop.store.currency;
+  // v2.6: a signed-in user never sees demo orders/vendors and cannot
+  // create a local demo order (no purchase-orders endpoint exists).
+  const signedIn = shop.signedIn;
 
   const openOrders = useMemo(
     () => orders.filter((o) => o.status !== 'Received').sort((a, b) => a.due - b.due),
@@ -102,6 +108,12 @@ export function PurchasesPage() {
 
   const submitOrder = (e: FormEvent) => {
     e.preventDefault();
+    // v2.6: signed in, purchase orders have no backend endpoint — never
+    // create a local demo order and pretend it is the user's order.
+    if (signedIn) {
+      setOrderError('Purchase orders are not available for a signed-in account — the backend has no purchase-orders endpoint.');
+      return;
+    }
     if (!orderVendor) {
       setOrderError('Choose a supplier.');
       return;
@@ -156,22 +168,23 @@ export function PurchasesPage() {
         <div>
           <h1>Purchases</h1>
           <p>
-            Supplier orders and deliveries. <span className="pill gold">DEMO</span>
+            Supplier orders and deliveries. {signedIn ? null : <span className="pill gold">DEMO</span>}
           </p>
         </div>
         <div className="actions">
           <button type="button" className="btn" onClick={() => navigate('/contacts?tab=Vendor')}>
             <Icon name="UsersRound" size={17} /> Suppliers
           </button>
-          <button type="button" className="btn primary" onClick={openNewOrder}>
+          <button type="button" className="btn primary" onClick={openNewOrder} disabled={signedIn} title={signedIn ? 'Purchase orders are not available for a signed-in account yet' : undefined}>
             <Icon name="Plus" size={17} /> New order
           </button>
         </div>
       </div>
 
       <p className="note">
-        Purchase orders and suppliers have no backend endpoint — this page is UI-only demo data until a
-        purchase-orders endpoint exists. Orders created here are kept in this browser session.
+        {signedIn
+          ? 'Purchase orders and suppliers are not available for a signed-in account — the backend has no purchase-orders endpoint. This page will show your orders once that endpoint exists.'
+          : 'Purchase orders and suppliers have no backend endpoint — this page is UI-only demo data until a purchase-orders endpoint exists. Orders created here are kept in this browser session.'}
       </p>
 
       <div className="grid3 supplier-cards">
@@ -420,7 +433,9 @@ export function PurchasesPage() {
             </div>
           </div>
           <p className="note">
-            Demo order — no backend endpoint exists for purchase orders, so this is saved in this browser only.
+            {signedIn
+              ? 'Purchase orders are not available for a signed-in account — the backend has no purchase-orders endpoint.'
+              : 'Demo order — no backend endpoint exists for purchase orders, so this is saved in this browser only.'}
           </p>
           {orderError ? (
             <p className="form-error" role="alert">

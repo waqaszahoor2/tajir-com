@@ -14,6 +14,13 @@
 // This module remains the browser-voice fallback when the server route is
 // unavailable — see AssistantPage toggleListen().
 //
+// v2.6 auto-submit: interim results are enabled and a 2-second timer
+// restarts on every interim/final result. When the user finishes a command
+// and pauses for 2 seconds, the timer stops the recognition and the final
+// transcript is asked automatically — the user never has to tap the
+// microphone to stop. Manual tap-to-stop (stopListening) still works and
+// stops immediately.
+//
 // TTS / spoken replies: NONE. The assistant never speaks; replies are text
 // only, rendered in the conversation panel. Do not add TTS here — that would
 // be new work (the v18 Groq TTS approach is NOT in this HTML).
@@ -36,11 +43,16 @@ import { ApiError, nlpApi } from './api';
 
 // ------------------------------------------------------- Web Speech API types
 // (Not in TS's DOM lib — declare the minimal surface the HTML uses.)
-interface SpeechRecognitionResult {
+interface SpeechRecognitionAlternative {
   transcript: string;
 }
+/** A result is an array-like of alternatives with an isFinal flag. */
+interface SpeechRecognitionResult extends Array<SpeechRecognitionAlternative> {
+  isFinal: boolean;
+}
 interface SpeechRecognitionEventLike {
-  results: { [index: number]: SpeechRecognitionResult[] } & { length: number };
+  results: { [index: number]: SpeechRecognitionResult } & { length: number };
+  resultIndex: number;
   error?: string;
 }
 interface SpeechRecognitionLike {
@@ -92,8 +104,40 @@ function recognitionLang(): string {
 }
 
 let recognition: SpeechRecognitionLike | null = null;
+/**
+ * 2 seconds — v2.6 auto-submit: the timer restarts on every interim/final
+ * result and stops the recognition when it fires, so a finished command is
+ * asked automatically after a 2-second pause.
+ */
+export const AUTO_STOP_SILENCE_MS = 2_000;
+let silenceTimer: number | undefined;
+/** Latest interim transcript, used if recognition ends without a final result. */
+let lastInterim: string | null = null;
+
+function clearSilenceTimer(): void {
+  if (silenceTimer !== undefined) {
+    window.clearTimeout(silenceTimer);
+    silenceTimer = undefined;
+  }
+}
+
+/** (Re)arm the 2-second auto-stop timer for the given recognition. */
+function armSilenceTimer(r: SpeechRecognitionLike): void {
+  clearSilenceTimer();
+  silenceTimer = window.setTimeout(() => {
+    // 2 seconds with no new result — stop so the final transcript is
+    // delivered (onresult) or onend reports what was heard.
+    try {
+      r.stop();
+    } catch {
+      /* already stopped */
+    }
+  }, AUTO_STOP_SILENCE_MS);
+}
 
 export function stopListening(): void {
+  clearSilenceTimer();
+  lastInterim = null;
   if (recognition) {
     try {
       recognition.abort();
@@ -121,6 +165,13 @@ export interface ListenOptions {
  * reports the HTML's exact unavailable message. Errors map to the HTML's
  * exact strings (not-allowed vs generic). onend with no result reports
  * "No speech detected…".
+ *
+ * v2.6 auto-submit: interim results are on and the 2-second silence timer
+ * restarts on every result. When the user finishes a command and pauses
+ * for 2 seconds, the timer stops the recognition and the final transcript
+ * is asked automatically — no tap-to-stop needed. If recognition ends
+ * without a final result but interim speech was heard, the last interim
+ * transcript is asked instead of reporting "No speech detected".
  */
 export function startListening({ onStatus, onResult }: ListenOptions): void {
   if (recognition) {
@@ -137,17 +188,31 @@ export function startListening({ onStatus, onResult }: ListenOptions): void {
     const r: SpeechRecognitionLike = new Recognition();
     recognition = r;
     r.lang = recognitionLang();
-    r.interimResults = false;
+    r.interimResults = true;
     r.maxAlternatives = 1;
     r.continuous = false;
-    onStatus('Listening… Tap the microphone to stop.');
+    lastInterim = null;
+    onStatus('Listening… It stops automatically after a 2-second pause (or tap the microphone to stop).');
     r.onresult = (e) => {
       if (recognition !== r) return;
-      recognition = null;
-      onResult(e.results[0][0].transcript);
+      const last = e.results[e.results.length - 1];
+      const transcript = last[0].transcript;
+      if (last.isFinal) {
+        clearSilenceTimer();
+        lastInterim = null;
+        recognition = null;
+        onResult(transcript);
+      } else {
+        // Interim result — speech is in progress; restart the 2-second
+        // auto-stop timer and remember the latest partial transcript.
+        lastInterim = transcript;
+        armSilenceTimer(r);
+      }
     };
     r.onerror = (e) => {
       if (recognition !== r) return;
+      clearSilenceTimer();
+      lastInterim = null;
       onStatus(
         e.error === 'not-allowed'
           ? 'Microphone access is off. Allow it in the browser or type below.'
@@ -156,11 +221,22 @@ export function startListening({ onStatus, onResult }: ListenOptions): void {
     };
     r.onend = () => {
       if (recognition !== r) return;
+      clearSilenceTimer();
       recognition = null;
+      if (lastInterim) {
+        // Speech was heard but no final result arrived (e.g. the browser
+        // ended on the pause) — ask with what was heard.
+        const heard = lastInterim;
+        lastInterim = null;
+        onResult(heard);
+        return;
+      }
       onStatus('No speech detected. Try again or type below.');
     };
     r.start();
   } catch {
+    clearSilenceTimer();
+    lastInterim = null;
     recognition = null;
     onStatus('Voice input is unavailable. Type your question below.');
   }
@@ -318,6 +394,8 @@ interface LangStrings {
   allAbove: string;
   lowStock: (n: number, list: string) => string;
   lowLeft: (qty: number) => string;
+  noProducts: string;
+  noCustomers: string;
   purchasesOpen: (n: number, worth: string) => string;
   purchasesNext: (n: number, worth: string, due: string) => string;
   unpaid: (n: number, total: string, detail: string) => string;
@@ -346,6 +424,8 @@ const ROMAN_STRINGS: LangStrings = {
   allAbove: 'Sab products apne reorder level se upar hain.',
   lowStock: (n, list) => `${n} products par tawajjo ki zaroorat hai. ${list}.`,
   lowLeft: (qty) => `${qty} baki`,
+  noProducts: 'Aap ki dukan mein abhi koi product nahi hai. Products page se apna pehla product add karein.',
+  noCustomers: 'Aap ke abhi koi customers nahi hain.',
   purchasesOpen: (n, worth) => `${n} supplier orders khulay hain, kul ${worth}.`,
   purchasesNext: (n, worth, due) => `${n} supplier orders khulay hain, kul ${worth}. Agli delivery ${due} ko hai.`,
   unpaid: (n, total, detail) => `${n} invoices pending hain, kul ${total}. ${detail}.`,
@@ -377,6 +457,8 @@ const URDU_STRINGS: LangStrings = {
   allAbove: 'تمام پروڈکٹس اپنے ری آرڈر لیول سے اوپر ہیں۔',
   lowStock: (n, list) => `${n} پروڈکٹس پر توجہ کی ضرورت ہے۔ ${list}۔`,
   lowLeft: (qty) => `${qty} باقی`,
+  noProducts: 'آپ کی دکان میں ابھی کوئی پروڈکٹ نہیں ہے۔ پروڈکٹس صفحے سے اپنا پہلا پروڈکٹ شامل کریں۔',
+  noCustomers: 'آپ کے ابھی کوئی کسٹمر نہیں ہیں۔',
   purchasesOpen: (n, worth) => `${n} سپلائر آرڈرز کھلے ہیں، کل ${worth}۔`,
   purchasesNext: (n, worth, due) => `${n} سپلائر آرڈرز کھلے ہیں، کل ${worth}۔ اگلی ڈیلیوری ${due} کو ہے۔`,
   unpaid: (n, total, detail) => `${n} انوائسز زیر التوا ہیں، کل ${total}۔ ${detail}۔`,
@@ -476,6 +558,12 @@ function replyNonEnglish(
 
   // 2 — Low stock.
   if (K.lowStock.test(q)) {
+    // v2.6: a signed-in store with no products at all is not "all above
+    // reorder level" — say so honestly. (Demo data always has products,
+    // so this never fires in demo mode.)
+    if (shop.products.length === 0) {
+      return { answer: S.noProducts, action: 'go', label: S.openInventory, val: 'products' };
+    }
     if (ctx.low.length === 0) {
       return { answer: S.allAbove, action: 'go', label: S.openInventory, val: 'inventory' };
     }
@@ -525,6 +613,10 @@ function replyNonEnglish(
     const top = [...shop.contacts]
       .filter((c) => c.kind === 'Customer')
       .sort((a, b) => b.points - a.points)[0];
+    // v2.6: no customers at all — say so instead of crashing on top.name.
+    if (!top) {
+      return { answer: S.noCustomers, action: 'go', label: S.openLedger, val: 'contacts' };
+    }
     return {
       answer: S.customer(top.name, num(top.points), money(top.spent, ctx.currency)),
       action: 'contact-view',
@@ -638,6 +730,17 @@ export function reply(question: string, shop: ShopState): LocalReply {
 
   // 2 — Reorder / restock / low stock.
   if (/reorder|restock|stock|inventory|refill|running low/.test(q)) {
+    // v2.6: a signed-in store with no products at all is not "all above
+    // reorder level" — say so honestly. (Demo data always has products,
+    // so this never fires in demo mode.)
+    if (shop.products.length === 0) {
+      return {
+        answer: 'You have no products in your store yet. Add your first product from the Products page.',
+        action: 'go',
+        label: 'Open products',
+        val: 'products',
+      };
+    }
     if (low.length === 0) {
       return {
         answer: 'All products are above their reorder levels.',
@@ -692,6 +795,15 @@ export function reply(question: string, shop: ShopState): LocalReply {
     const top = [...shop.contacts]
       .filter((c) => c.kind === 'Customer')
       .sort((a, b) => b.points - a.points)[0];
+    // v2.6: no customers at all — say so instead of crashing on top.name.
+    if (!top) {
+      return {
+        answer: 'You have no customers yet.',
+        action: 'go',
+        label: 'Open contacts',
+        val: 'contacts',
+      };
+    }
     return {
       answer: `${top.name} leads the customer directory with ${num(top.points)} loyalty points and ${money(top.spent, currency)} in lifetime sales.`,
       action: 'contact-view',
@@ -750,6 +862,16 @@ export interface AskResult {
 }
 
 /**
+ * Shop state plus the signed-in flags useShop() exposes (optional here so
+ * plain ShopState still type-checks). AssistantPage passes the full shop
+ * context value.
+ */
+export interface AskShop extends ShopState {
+  signedIn?: boolean;
+  dataError?: string | null;
+}
+
+/**
  * Ask the assistant. Tries POST /api/v1/nlp/command first; on any failure —
  * including a 404 (the NLP router is absent on Vercel) — falls back to the
  * local keyword reply() over the demo data. An NLP envelope with ok: false
@@ -762,9 +884,25 @@ export interface AskResult {
  */
 export async function askAssistant(
   question: string,
-  shop: ShopState,
+  shop: AskShop,
   method: 'text' | 'voice' = 'text',
 ): Promise<AskResult> {
+  // v2.6: signed in but the live data could not be loaded — never answer
+  // from empty data as if it were the store. Say so plainly instead of
+  // falling back to demo figures.
+  if (shop.signedIn === true && shop.dataError) {
+    return {
+      entry: {
+        q: question.trim(),
+        a: 'I could not load your live data — the backend is unreachable. Your store data is not available right now, so I cannot answer from it. Try again when the backend is reachable.',
+        action: '',
+        label: '',
+        val: '',
+        method,
+      },
+      fromBackend: false,
+    };
+  }
   const local = reply(question, shop);
   const localEntry: ChatMessage = {
     q: question.trim(),
