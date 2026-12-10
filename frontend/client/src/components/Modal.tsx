@@ -22,16 +22,33 @@ export interface ModalProps {
 export function Modal({ open, title, sub, icon = '', className = '', onClose, children, footer }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   const focusBack = useRef<Element | null>(null);
+  // v2.7: the callers pass onClose as a fresh inline arrow on every
+  // render, so it must NOT be an effect dependency — that re-ran this
+  // effect (and yanked focus out of the form) on EVERY keystroke typed
+  // inside the modal, losing characters and landing focus on the close
+  // button, where a space/Enter closed the dialog. Keep the latest
+  // handler in a ref instead; the Escape key always calls the current one.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
+  // Runs ONLY when the modal opens/closes — never on parent re-renders
+  // (typing). The Escape handler reads onClose from onCloseRef.
   useEffect(() => {
     if (!open) return;
     focusBack.current = document.activeElement;
     document.body.classList.add('has-modal');
     const el = modalRef.current;
-    const target = el?.querySelector<HTMLElement>('[autofocus]') ?? el?.querySelector<HTMLElement>('button');
+    // Focus the first form field (input/select/textarea), else the first
+    // button. Do NOT query '[autofocus]': React 19 sets autoFocus as a
+    // DOM property, not an attribute, so that selector never matches and
+    // focus fell back to the modal's close (X) button — where a space or
+    // Enter closed the dialog while the user was typing.
+    const target =
+      el?.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), textarea:not([disabled])') ??
+      el?.querySelector<HTMLElement>('button');
     target?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
       // Tab trap: wrap focus first <-> last focusable element.
       if (e.key === 'Tab' && el) {
         const focusable = Array.from(
@@ -55,7 +72,7 @@ export function Modal({ open, title, sub, icon = '', className = '', onClose, ch
       document.body.classList.remove('has-modal');
       (focusBack.current as HTMLElement | null)?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
