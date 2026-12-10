@@ -1,0 +1,41 @@
+name: Extract React v2.8 frontend
+
+on:
+  push:
+    paths:
+      - '.github/workflows/extract-v2.8.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract v2.8 frontend
+        run: |
+          set -e
+          ls -la frontend/client/
+          find frontend/client -mindepth 1 -not -name 'smart-tajir-react-v2.8.zip' -exec rm -rf {} +
+          unzip -o frontend/client/smart-tajir-react-v2.8.zip -d frontend/client/
+          if [ ! -f frontend/client/package.json ]; then
+            TOP=$(find frontend/client -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -n "$TOP" ]; then
+              mv "$TOP"/* frontend/client/ 2>/dev/null || true
+              mv "$TOP"/.[!.]* frontend/client/ 2>/dev/null || true
+              rmdir "$TOP" || true
+            fi
+          fi
+          rm -f frontend/client/smart-tajir-react-v2.8.zip
+          rm -f .github/workflows/extract-v2.8.yml
+          ls -la frontend/client/
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Extract React v2.8 frontend" || echo "Nothing to commit"
+          git push
