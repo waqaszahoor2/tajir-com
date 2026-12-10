@@ -263,6 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="Frontend build is missing. Run npm run build in frontend/client.",
             )
         return FileResponse(index_file, headers={"Cache-Control": "no-store"})
+
     return app
 
 
